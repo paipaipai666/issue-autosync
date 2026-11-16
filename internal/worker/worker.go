@@ -1,0 +1,328 @@
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/paipaipai666/pstack-autosync/internal/config"
+	"github.com/paipaipai666/pstack-autosync/internal/execx"
+	"github.com/paipaipai666/pstack-autosync/internal/gh"
+	"github.com/paipaipai666/pstack-autosync/internal/logging"
+	"github.com/paipaipai666/pstack-autosync/internal/metadata"
+	"github.com/paipaipai666/pstack-autosync/internal/prompt"
+	"github.com/paipaipai666/pstack-autosync/internal/version"
+	"github.com/paipaipai666/pstack-autosync/internal/workspace"
+)
+
+type Worker struct {
+	Config    config.Config
+	GH        *gh.Client
+	Workspace *workspace.Manager
+	DSH       func(context.Context, config.Config, string) (execx.Result, error)
+}
+
+func New(cfg config.Config) *Worker {
+	logger := log.Default()
+	return &Worker{
+		Config:    cfg,
+		GH:        gh.New(cfg.Repo, cfg.GHCommand, cfg.DryRun, logger),
+		Workspace: workspace.New(cfg, logger),
+		DSH:       runDSH,
+	}
+}
+
+func (worker *Worker) Run(ctx context.Context) error {
+	if worker.Config.DryRun {
+		return worker.printDryRun(ctx)
+	}
+
+	pending, err := worker.GH.ListIssues(ctx, worker.Config.Labels.Pending)
+	if err != nil {
+		return fmt.Errorf("list pending issues: %w", err)
+	}
+	sort.Slice(pending, func(left, right int) bool {
+		return pending[left].Number < pending[right].Number
+	})
+	for _, issue := range pending {
+		if err := worker.ProcessIssue(ctx, issue, false, ""); err != nil {
+			return err
+		}
+	}
+
+	paused, err := worker.GH.ListIssues(ctx, worker.Config.Labels.NeedsHuman)
+	if err != nil {
+		return fmt.Errorf("list paused issues: %w", err)
+	}
+	sort.Slice(paused, func(left, right int) bool {
+		return paused[left].Number < paused[right].Number
+	})
+	for _, issue := range paused {
+		comments, err := worker.GH.Comments(ctx, issue.Number)
+		if err != nil {
+			return fmt.Errorf("read issue %d comments: %w", issue.Number, err)
+		}
+		answer, ok := FindDecisionReply(comments)
+		if !ok {
+			continue
+		}
+		if err := worker.ProcessIssue(ctx, issue, true, answer); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume bool, answer string) error {
+	logger, err := logging.New(worker.Config.LogDir, issue.Number)
+	if err != nil {
+		return err
+	}
+	defer logger.Close()
+
+	meta, err := metadata.ParseIssueMetadata(issue.Body)
+	if err != nil {
+		worker.comment(ctx, issue.Number, fmt.Sprintf("无法读取 pstack 同步信息，任务失败。\n\n`%s`", err.Error()), logger)
+		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Failed}, []string{worker.Config.Labels.Running, worker.Config.Labels.NeedsHuman}, logger)
+		return nil
+	}
+
+	comparison, compareErr := version.Compare(meta.Latest, meta.Current)
+	if compareErr != nil {
+		return worker.fail(ctx, issue.Number, "版本号无法比较。", compareErr, logger)
+	}
+	if comparison <= 0 {
+		worker.comment(ctx, issue.Number, fmt.Sprintf("上游 pstack 已经是 %s，无需更新。", meta.Current), logger)
+		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Done}, []string{worker.Config.Labels.Pending, worker.Config.Labels.Running}, logger)
+		return nil
+	}
+
+	if !resume {
+		claimed, claimErr := worker.claim(ctx, issue.Number, logger)
+		if claimErr != nil {
+			return claimErr
+		}
+		if !claimed {
+			logger.Printf("issue #%d is already claimed or no longer pending", issue.Number)
+			return nil
+		}
+	} else {
+		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Running}, []string{worker.Config.Labels.NeedsHuman}, logger)
+	}
+
+	branch := worker.Config.BranchPrefix + version.Normalize(meta.Latest)
+	if resume {
+		logger.Printf("resuming issue #%d on branch %s", issue.Number, branch)
+		if err := worker.Workspace.PrepareResume(ctx, branch); err != nil {
+			return worker.fail(ctx, issue.Number, "恢复工作区失败。", err, logger)
+		}
+	} else {
+		logger.Printf("starting issue #%d on branch %s", issue.Number, branch)
+		if err := worker.Workspace.PrepareNewBranch(ctx, branch, meta.Commit); err != nil {
+			return worker.fail(ctx, issue.Number, "准备工作区失败。", err, logger)
+		}
+	}
+
+	if err := os.Remove(worker.Workspace.DecisionPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return worker.fail(ctx, issue.Number, "清理旧决策文件失败。", err, logger)
+	}
+
+	taskPrompt := prompt.Build(prompt.Options{
+		IssueNumber: issue.Number,
+		Current:     meta.Current,
+		Latest:      meta.Latest,
+		Commit:      meta.Commit,
+		Answers:     answer,
+	})
+	logger.Printf("running DSH for pstack %s -> %s", meta.Current, meta.Latest)
+	result, dshErr := worker.DSH(ctx, worker.Config, taskPrompt)
+	if result.Stdout != "" {
+		logger.Printf("dsh stdout tail:\n%s", execx.Tail(result.Stdout, 120))
+	}
+	if result.Stderr != "" {
+		logger.Printf("dsh stderr tail:\n%s", execx.Tail(result.Stderr, 120))
+	}
+	if dshErr != nil {
+		return worker.fail(ctx, issue.Number, "DSH 执行失败。", dshErr, logger)
+	}
+
+	if decision, ok, decisionErr := readDecision(worker.Workspace.DecisionPath()); decisionErr != nil {
+		return worker.fail(ctx, issue.Number, "决策文件无法解析。", decisionErr, logger)
+	} else if ok {
+		body, renderErr := metadata.RenderDecisionComment(decision)
+		if renderErr != nil {
+			return worker.fail(ctx, issue.Number, "决策文件格式不正确。", renderErr, logger)
+		}
+		worker.comment(ctx, issue.Number, body+"\n\n<!-- dsh-decision -->", logger)
+		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.NeedsHuman}, []string{worker.Config.Labels.Running}, logger)
+		return nil
+	}
+
+	if result.ExitCode != 0 {
+		return worker.fail(ctx, issue.Number, "DSH 没有成功完成。", fmt.Errorf("exit code %d", result.ExitCode), logger)
+	}
+
+	diffOK, diffOutput := worker.Workspace.DiffCheck(ctx)
+	if !diffOK {
+		return worker.fail(ctx, issue.Number, "工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
+	}
+
+	changed, err := worker.Workspace.CommitAll(ctx, fmt.Sprintf("chore: sync pstack to %s (#%d)", meta.Latest, issue.Number))
+	if err != nil {
+		return worker.fail(ctx, issue.Number, "提交同步结果失败。", err, logger)
+	}
+	if !changed {
+		worker.comment(ctx, issue.Number, "DSH 完成，但没有产生任何修改。", logger)
+		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Done}, []string{worker.Config.Labels.Running}, logger)
+		return nil
+	}
+
+	if err := worker.Workspace.PushBranch(ctx, branch); err != nil {
+		return worker.fail(ctx, issue.Number, "推送分支失败。", err, logger)
+	}
+
+	pr, err := worker.ensureDraftPR(ctx, issue, meta, branch)
+	if err != nil {
+		return worker.fail(ctx, issue.Number, "创建草稿 PR 失败。", err, logger)
+	}
+	if pr.URL != "" {
+		worker.comment(ctx, issue.Number, fmt.Sprintf("已创建草稿 PR: %s", pr.URL), logger)
+	}
+	worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Done}, []string{worker.Config.Labels.Running}, logger)
+	return nil
+}
+
+func (worker *Worker) claim(ctx context.Context, number int, logger *logging.Logger) (bool, error) {
+	current, err := worker.GH.ViewIssue(ctx, number)
+	if err != nil {
+		return false, err
+	}
+	if gh.HasLabel(current, worker.Config.Labels.Running) || !gh.HasLabel(current, worker.Config.Labels.Pending) {
+		return false, nil
+	}
+	logger.Printf("claiming issue #%d", number)
+	if err := worker.GH.EditLabels(ctx, number, []string{worker.Config.Labels.Running}, []string{worker.Config.Labels.Pending}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (worker *Worker) ensureDraftPR(ctx context.Context, issue gh.Issue, meta metadata.IssueMetadata, branch string) (gh.PullRequest, error) {
+	existing, err := worker.GH.FindDraftPR(ctx, branch)
+	if err != nil {
+		return gh.PullRequest{}, err
+	}
+	if existing != nil {
+		return *existing, nil
+	}
+	body := fmt.Sprintf("Automated pstack sync for issue #%d.\n\n- Current: `%s`\n- Latest: `%s`\n- Upstream commit: `%s`\n- Issue: %s\n\nThis PR was created as a draft by pstack-autosync. Review and merge manually.", issue.Number, meta.Current, meta.Latest, meta.Commit, issue.URL)
+	return worker.GH.CreateDraftPR(ctx, worker.Config.BaseBranch, branch, fmt.Sprintf("chore: sync pstack to %s", meta.Latest), body)
+}
+
+func (worker *Worker) fail(ctx context.Context, number int, message string, cause error, logger *logging.Logger) error {
+	logger.Printf("issue #%d failed: %v", number, cause)
+	detail := strings.TrimSpace(cause.Error())
+	if detail == "" {
+		detail = "unknown error"
+	}
+	worker.comment(ctx, number, fmt.Sprintf("%s\n\n```\n%s\n```", message, execx.Tail(detail, 40)), logger)
+	worker.labels(ctx, number, []string{worker.Config.Labels.Failed}, []string{worker.Config.Labels.Running, worker.Config.Labels.NeedsHuman}, logger)
+	return nil
+}
+
+func (worker *Worker) comment(ctx context.Context, number int, body string, logger *logging.Logger) {
+	if err := worker.GH.Comment(ctx, number, body); err != nil {
+		logger.Printf("comment issue #%d failed: %v", number, err)
+	}
+}
+
+func (worker *Worker) labels(ctx context.Context, number int, add, remove []string, logger *logging.Logger) {
+	if err := worker.GH.EditLabels(ctx, number, add, remove); err != nil {
+		logger.Printf("edit labels for issue #%d failed: %v", number, err)
+	}
+}
+
+func (worker *Worker) printDryRun(ctx context.Context) error {
+	issues, err := worker.GH.ListIssues(ctx, worker.Config.Labels.Pending)
+	if err != nil {
+		return err
+	}
+	if len(issues) == 0 {
+		fmt.Println("no pending pstack-update issues")
+		return nil
+	}
+	for _, issue := range issues {
+		meta, metaErr := metadata.ParseIssueMetadata(issue.Body)
+		if metaErr != nil {
+			fmt.Printf("issue #%d metadata error: %v\n", issue.Number, metaErr)
+			continue
+		}
+		fmt.Printf("issue #%d: %s -> %s (%s)\n", issue.Number, meta.Current, meta.Latest, meta.Commit)
+		fmt.Printf("branch: %s%s\n\n", worker.Config.BranchPrefix, version.Normalize(meta.Latest))
+		fmt.Println(prompt.Build(prompt.Options{IssueNumber: issue.Number, Current: meta.Current, Latest: meta.Latest, Commit: meta.Commit}))
+	}
+	return nil
+}
+
+func runDSH(ctx context.Context, cfg config.Config, taskPrompt string) (execx.Result, error) {
+	args := []string{
+		"--profile", cfg.DSHProfile,
+		"--permission-mode", "workspace-write",
+		"--approval-policy", "never",
+		"--add-dir", filepath.Join(cfg.Workspace, ".git"),
+		"--json",
+	}
+	args = append(args, cfg.DSHArgs...)
+	args = append(args, taskPrompt)
+	return execx.Run(ctx, cfg.DSHCommand, args, execx.Options{Dir: cfg.Workspace, Timeout: cfg.DSHTimeout})
+}
+
+func readDecision(path string) (metadata.Decision, bool, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return metadata.Decision{}, false, nil
+	}
+	if err != nil {
+		return metadata.Decision{}, false, err
+	}
+	var decision metadata.Decision
+	if err := json.Unmarshal(data, &decision); err != nil {
+		return metadata.Decision{}, false, err
+	}
+	if err := metadata.ValidateDecision(decision); err != nil {
+		return metadata.Decision{}, false, err
+	}
+	return decision, true, nil
+}
+
+func FindDecisionReply(comments []gh.Comment) (string, bool) {
+	lastDecision := -1
+	for index, comment := range comments {
+		if strings.Contains(comment.Body, "<!-- dsh-decision -->") {
+			lastDecision = index
+		}
+	}
+	if lastDecision < 0 {
+		return "", false
+	}
+	for index := lastDecision + 1; index < len(comments); index++ {
+		comment := comments[index]
+		if metadata.IsWorkerComment(comment.Body) {
+			continue
+		}
+		if comment.AuthorAssociation != "OWNER" && comment.AuthorAssociation != "MEMBER" && comment.AuthorAssociation != "COLLABORATOR" {
+			continue
+		}
+		if strings.TrimSpace(comment.Body) != "" {
+			return strings.TrimSpace(comment.Body), true
+		}
+	}
+	return "", false
+}

@@ -1,0 +1,65 @@
+package prompt
+
+import (
+	"fmt"
+	"strings"
+)
+
+type Options struct {
+	IssueNumber int
+	Current     string
+	Latest      string
+	Commit      string
+	Answers     string
+}
+
+func Build(options Options) string {
+	commit := options.Commit
+	if commit == "" {
+		commit = "(not provided)"
+	}
+
+	lines := []string{
+		"You are running the pstack auto-sync task for the DSH fork in this repository.",
+		"",
+		fmt.Sprintf("Issue: #%d", options.IssueNumber),
+		fmt.Sprintf("Goal: update the bundled pstack from %s to %s.", options.Current, options.Latest),
+		fmt.Sprintf("Upstream commit: %s", commit),
+		"",
+		"Before editing, read these files and follow them:",
+		"- AGENTS.md",
+		"- docs/architecture.md",
+		"- docs/glossary.md",
+		"- docs/decisions/AGENTS.md",
+		"- port/AGENTS.md",
+		"",
+		"Procedure:",
+		"1. Inspect the current submodule state and check out the requested upstream commit in upstream/cursor-plugins.",
+		"2. Run the port audit and update port/audit.md and port/audit.lock.json for the new baseline.",
+		"3. Regenerate the pstack tree with `pnpm exec vp run generate`.",
+		"4. Update port/patches, port/overrides, and port/dsh.md only where the upstream changes require it.",
+		"5. Refresh the compatibility tables with `pnpm exec vpx port/release-compatibility.ts`.",
+		"6. Update package.json version and CHANGELOG.md when the sync warrants a release.",
+		"7. Run `pnpm exec vp check`, `pnpm exec vp test`, and `pnpm exec vp run generate:check`.",
+		"",
+		"Do not run the full `pnpm exec vp run ci` on this VPS. GitHub Actions runs the full gate.",
+		"Do not commit, push, force-push, merge, or change the base branch. The worker handles Git.",
+		"",
+		"If a product decision cannot be settled by upstream history, tests, or the existing project rules,",
+		"stop and write `.dsh-decision.json` at the repository root with this shape:",
+		`{"questions":[{"id":"short-id","question":"...","options":[{"label":"A","description":"..."}],"recommended":"A"}]}`,
+		"Do not guess on a maintainer preference. Technical questions that an experiment or the upstream record can answer are not decision requests.",
+	}
+
+	if strings.TrimSpace(options.Answers) != "" {
+		lines = append(lines,
+			"",
+			"The maintainer answered the previous decision request:",
+			strings.TrimSpace(options.Answers),
+			"",
+			"Resume from the current workspace state. Keep the earlier changes and finish the sync.",
+		)
+	}
+
+	return strings.Join(lines, "\n")
+}

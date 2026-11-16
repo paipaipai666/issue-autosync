@@ -1,0 +1,6 @@
+bin/
+dist/
+.env
+*.log
+.dsh-decision.json
+coverage.out
