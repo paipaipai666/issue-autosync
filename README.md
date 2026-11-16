@@ -125,6 +125,8 @@ All settings come from the environment. The defaults are suitable for the `issue
 | `AUTOSYNC_LABEL_NEEDS_HUMAN` | `needs-human` |
 | `AUTOSYNC_DRY_RUN` | `0` |
 
+Quote values that contain spaces, for example `AUTOSYNC_PI_ARGS="--provider magpie --model workbuddy/deepseek-v4.1-flash"`.
+
 ## VPS install
 
 The worker is meant to run as a dedicated user, not root.
@@ -139,7 +141,10 @@ sudo -u issue-sync git config --global user.name issue-autosync
 sudo -u issue-sync git config --global user.email issue-autosync@users.noreply.github.com
 sudo -u issue-sync git clone git@github.com:paipaipai666/dsh-pstack.git /srv/issue-autosync/dsh-pstack
 sudo -u issue-sync git -C /srv/issue-autosync/dsh-pstack submodule update --init --recursive
+sudo -u issue-sync -H bash -lc 'cd /srv/issue-autosync/dsh-pstack && pnpm install --frozen-lockfile --ignore-scripts'
 ```
+
+Install `pnpm` 12.15.0, the version in `devEngines`, before that install. The worker does not install dependencies on its own; the pstack port expects them in the workspace.
 
 Install and authenticate the selected agent for the same user:
 
@@ -156,11 +161,12 @@ sudo npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 sudo -u issue-sync -i pi auth login
 ```
 
-Create `/etc/issue-autosync.env` with the non-secret settings and set its mode to `0600`. Put `GH_TOKEN` in the environment file only if the worker should use it instead of the user's `gh` login.
+Create `/etc/issue-autosync.env` with the non-secret settings, set its mode to `0600`, and give it to the worker user so the manual dry-run below can read it. Put `GH_TOKEN` in the environment file only if the worker should use it instead of the user's `gh` login.
 
 ```bash
 sudo install -m 0600 /dev/null /etc/issue-autosync.env
 sudo editor /etc/issue-autosync.env
+sudo chown issue-sync:issue-sync /etc/issue-autosync.env
 ```
 
 Install the binary and units:
