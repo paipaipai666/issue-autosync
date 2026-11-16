@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paipaipai666/pstack-autosync/internal/execx"
+	"github.com/paipaipai666/issue-autosync/internal/execx"
 )
 
 type Label struct {

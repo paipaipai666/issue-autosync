@@ -8,8 +8,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/paipaipai666/pstack-autosync/internal/config"
-	"github.com/paipaipai666/pstack-autosync/internal/worker"
+	"github.com/paipaipai666/issue-autosync/internal/config"
+	"github.com/paipaipai666/issue-autosync/internal/worker"
 )
 
 const version = "0.1.0"
@@ -20,7 +20,7 @@ func main() {
 	flag.Parse()
 
 	if *showVersion {
-		log.Printf("pstack-autosync %s", version)
+		log.Printf("issue-autosync %s", version)
 		return
 	}
 
@@ -36,6 +36,6 @@ func main() {
 	defer stop()
 
 	if err := worker.New(cfg).Run(ctx); err != nil {
-		log.Fatalf("pstack-autosync: %v", err)
+		log.Fatalf("issue-autosync: %v", err)
 	}
 }

@@ -12,14 +12,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/paipaipai666/pstack-autosync/internal/config"
-	"github.com/paipaipai666/pstack-autosync/internal/execx"
-	"github.com/paipaipai666/pstack-autosync/internal/gh"
-	"github.com/paipaipai666/pstack-autosync/internal/logging"
-	"github.com/paipaipai666/pstack-autosync/internal/metadata"
-	"github.com/paipaipai666/pstack-autosync/internal/prompt"
-	"github.com/paipaipai666/pstack-autosync/internal/version"
-	"github.com/paipaipai666/pstack-autosync/internal/workspace"
+	"github.com/paipaipai666/issue-autosync/internal/config"
+	"github.com/paipaipai666/issue-autosync/internal/execx"
+	"github.com/paipaipai666/issue-autosync/internal/gh"
+	"github.com/paipaipai666/issue-autosync/internal/logging"
+	"github.com/paipaipai666/issue-autosync/internal/metadata"
+	"github.com/paipaipai666/issue-autosync/internal/prompt"
+	"github.com/paipaipai666/issue-autosync/internal/version"
+	"github.com/paipaipai666/issue-autosync/internal/workspace"
 )
 
 type Worker struct {
@@ -279,7 +279,7 @@ func (worker *Worker) ensureDraftPR(ctx context.Context, issue gh.Issue, meta me
 	if existing != nil {
 		return *existing, nil
 	}
-	body := fmt.Sprintf("Automated task for issue #%d.\n\n- Current: `%s`\n- Latest: `%s`\n- Upstream commit: `%s`\n- Issue: %s\n\nThis PR was created as a draft by pstack-autosync. Review and merge manually.", issue.Number, meta.Current, meta.Latest, meta.Commit, issue.URL)
+	body := fmt.Sprintf("Automated task for issue #%d.\n\n- Current: `%s`\n- Latest: `%s`\n- Upstream commit: `%s`\n- Issue: %s\n\nThis PR was created as a draft by issue-autosync. Review and merge manually.", issue.Number, meta.Current, meta.Latest, meta.Commit, issue.URL)
 	return worker.GH.CreateDraftPR(ctx, worker.Config.BaseBranch, branch, fmt.Sprintf("Automated task for issue #%d", issue.Number), body)
 }
 
@@ -312,7 +312,7 @@ func (worker *Worker) printDryRun(ctx context.Context) error {
 		return err
 	}
 	if len(issues) == 0 {
-		fmt.Println("no pending pstack-update issues")
+		fmt.Println("no pending issue tasks")
 		return nil
 	}
 	for _, issue := range issues {

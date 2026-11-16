@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/paipaipai666/pstack-autosync/internal/config"
-	"github.com/paipaipai666/pstack-autosync/internal/gh"
+	"github.com/paipaipai666/issue-autosync/internal/config"
+	"github.com/paipaipai666/issue-autosync/internal/gh"
 )
 
 func TestSessionIDFromOutput(t *testing.T) {

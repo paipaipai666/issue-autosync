@@ -1,12 +1,12 @@
 [Unit]
-Description=Run the pstack upstream sync worker every 5 minutes
+Description=Run the GitHub issue automation worker every 5 minutes
 
 [Timer]
 OnBootSec=2min
 OnUnitActiveSec=5min
 AccuracySec=30s
 Persistent=true
-Unit=pstack-autosync.service
+Unit=issue-autosync.service
 
 [Install]
 WantedBy=timers.target

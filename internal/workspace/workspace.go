@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/paipaipai666/pstack-autosync/internal/config"
-	"github.com/paipaipai666/pstack-autosync/internal/execx"
+	"github.com/paipaipai666/issue-autosync/internal/config"
+	"github.com/paipaipai666/issue-autosync/internal/execx"
 )
 
 type Manager struct {
@@ -113,7 +113,7 @@ func (manager *Manager) CommitAll(ctx context.Context, message string) (bool, er
 	if _, err := manager.git(ctx, "add", "-A"); err != nil {
 		return false, err
 	}
-	_, err = manager.git(ctx, "-c", "user.name=pstack-autosync", "-c", "user.email=pstack-autosync@users.noreply.github.com", "commit", "-m", message)
+	_, err = manager.git(ctx, "-c", "user.name=issue-autosync", "-c", "user.email=issue-autosync@users.noreply.github.com", "commit", "-m", message)
 	if err != nil {
 		return false, err
 	}

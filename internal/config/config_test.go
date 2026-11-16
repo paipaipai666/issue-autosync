@@ -20,12 +20,12 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 
 func TestLoadFromEnvCustom(t *testing.T) {
 	values := map[string]string{
-		"PSTACK_REPO":          "owner/repo",
-		"PSTACK_BASE_BRANCH":   "main",
-		"PSTACK_WORKSPACE":     "/tmp/ws",
-		"PSTACK_DSH_TIMEOUT":   "30m",
-		"PSTACK_DSH_ARGS":      "--foo bar",
-		"PSTACK_LABEL_PENDING": "todo",
+		"AUTOSYNC_REPO":          "owner/repo",
+		"AUTOSYNC_BASE_BRANCH":   "main",
+		"AUTOSYNC_WORKSPACE":     "/tmp/ws",
+		"AUTOSYNC_DSH_TIMEOUT":   "30m",
+		"AUTOSYNC_DSH_ARGS":      "--foo bar",
+		"AUTOSYNC_LABEL_PENDING": "todo",
 	}
 	cfg, err := LoadFromEnv(func(key string) string { return values[key] })
 	if err != nil {
@@ -41,7 +41,7 @@ func TestLoadFromEnvCustom(t *testing.T) {
 
 func TestLoadFromEnvRejectsBadRepo(t *testing.T) {
 	if _, err := LoadFromEnv(func(key string) string {
-		if key == "PSTACK_REPO" {
+		if key == "AUTOSYNC_REPO" {
 			return "not-a-repo"
 		}
 		return ""
@@ -52,7 +52,7 @@ func TestLoadFromEnvRejectsBadRepo(t *testing.T) {
 
 func TestLoadFromEnvRejectsBadTimeout(t *testing.T) {
 	if _, err := LoadFromEnv(func(key string) string {
-		if key == "PSTACK_DSH_TIMEOUT" {
+		if key == "AUTOSYNC_DSH_TIMEOUT" {
 			return "tomorrow"
 		}
 		return ""

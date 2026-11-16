@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-var metadataPattern = regexp.MustCompile(`(?s)<!--\s*dsh-pstack-sync\s+(\{.*?\})\s*-->`)
+var metadataPattern = regexp.MustCompile(`(?s)<!--\s*dsh-task\s+(\{.*?\})\s*-->`)
 
 type IssueMetadata struct {
 	Current string `json:"current"`
@@ -35,7 +35,7 @@ type Decision struct {
 func ParseIssueMetadata(body string) (IssueMetadata, error) {
 	match := metadataPattern.FindStringSubmatch(body)
 	if match == nil {
-		return IssueMetadata{}, fmt.Errorf("issue is missing dsh-pstack-sync metadata")
+		return IssueMetadata{}, fmt.Errorf("issue is missing dsh-task metadata")
 	}
 
 	var result IssueMetadata
@@ -57,13 +57,13 @@ func ParseIssueMetadata(body string) (IssueMetadata, error) {
 
 func RenderIssueMetadata(value IssueMetadata) string {
 	encoded, _ := json.Marshal(value)
-	return fmt.Sprintf("<!-- dsh-pstack-sync %s -->", encoded)
+	return fmt.Sprintf("<!-- dsh-task %s -->", encoded)
 }
 
 func ReplaceIssueMetadata(body string, value IssueMetadata) (string, error) {
 	location := metadataPattern.FindStringIndex(body)
 	if location == nil {
-		return "", fmt.Errorf("issue is missing dsh-pstack-sync metadata")
+		return "", fmt.Errorf("issue is missing dsh-task metadata")
 	}
 	return body[:location[0]] + RenderIssueMetadata(value) + body[location[1]:], nil
 }

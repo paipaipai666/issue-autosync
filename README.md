@@ -1,6 +1,6 @@
 # Issue automation worker
 
-`pstack-autosync` is a small Go worker that turns a labeled GitHub issue into an automated agent task. The pstack sync is one task profile, not the boundary of the project.
+`issue-autosync` is a small Go worker that turns a labeled GitHub issue into an automated agent task. The pstack sync is one task profile, not the boundary of the project.
 
 The current pstack profile watches issues labelled `pstack-update`, runs DSH headless against the fork checkout, and opens a draft pull request. It never merges and never changes the base branch.
 
@@ -26,7 +26,7 @@ GitHub labels are the durable state. The local process is stateless.
 Issue body contract:
 
 ```text
-<!-- dsh-pstack-sync {"current":"0.15.36","latest":"0.15.42","commit":"bf0c7cd..."} -->
+<!-- dsh-task {"current":"0.15.36","latest":"0.15.42","commit":"bf0c7cd..."} -->
 ```
 
 The worker refuses to start without this metadata.
@@ -74,85 +74,85 @@ The worker moves a non-empty log into `docs/fork/task-logs/` as `<date>-issue-<n
 ```bash
 go test ./...
 go vet ./...
-go build -o bin/pstack-autosync ./cmd/pstack-autosync
+go build -o bin/issue-autosync ./cmd/issue-autosync
 ```
 
 Linux build from Windows:
 
 ```bash
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/pstack-autosync-linux-amd64 ./cmd/pstack-autosync
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/issue-autosync-linux-amd64 ./cmd/issue-autosync
 ```
 
 ## Configuration
 
-All settings come from the environment. The defaults are suitable for the `pstack-sync` user on the VPS.
+All settings come from the environment. The defaults are suitable for the `issue-sync` user on the VPS.
 
 | Variable | Default |
 | --- | --- |
-| `PSTACK_REPO` | `paipaipai666/dsh-pstack` |
-| `PSTACK_BASE_BRANCH` | `fork/main` |
-| `PSTACK_WORKSPACE` | `/srv/dsh-sync/dsh-pstack` |
-| `PSTACK_LOG_DIR` | `/var/log/pstack-autosync` |
-| `PSTACK_GH_COMMAND` | `gh` |
-| `PSTACK_GIT_COMMAND` | `git` |
-| `PSTACK_DSH_COMMAND` | `dsh` |
-| `PSTACK_DSH_PROFILE` | `headless` |
-| `PSTACK_DSH_ARGS` | empty |
-| `PSTACK_DSH_TIMEOUT` | `2h` |
-| `PSTACK_BRANCH_PREFIX` | `auto/pstack-` |
-| `PSTACK_DECISION_FILE` | `.dsh-decision.json` |
-| `PSTACK_LABEL_PENDING` | `pstack-update` |
-| `PSTACK_LABEL_RUNNING` | `auto-sync-running` |
-| `PSTACK_LABEL_DONE` | `auto-sync-done` |
-| `PSTACK_LABEL_FAILED` | `auto-sync-failed` |
-| `PSTACK_LABEL_NEEDS_HUMAN` | `needs-human` |
-| `PSTACK_DRY_RUN` | `0` |
+| `AUTOSYNC_REPO` | `paipaipai666/dsh-pstack` |
+| `AUTOSYNC_BASE_BRANCH` | `fork/main` |
+| `AUTOSYNC_WORKSPACE` | `/srv/issue-autosync/dsh-pstack` |
+| `AUTOSYNC_LOG_DIR` | `/var/log/issue-autosync` |
+| `AUTOSYNC_GH_COMMAND` | `gh` |
+| `AUTOSYNC_GIT_COMMAND` | `git` |
+| `AUTOSYNC_DSH_COMMAND` | `dsh` |
+| `AUTOSYNC_DSH_PROFILE` | `headless` |
+| `AUTOSYNC_DSH_ARGS` | empty |
+| `AUTOSYNC_DSH_TIMEOUT` | `2h` |
+| `AUTOSYNC_BRANCH_PREFIX` | `auto/pstack-` |
+| `AUTOSYNC_DECISION_FILE` | `.dsh-decision.json` |
+| `AUTOSYNC_LABEL_PENDING` | `pstack-update` |
+| `AUTOSYNC_LABEL_RUNNING` | `auto-sync-running` |
+| `AUTOSYNC_LABEL_DONE` | `auto-sync-done` |
+| `AUTOSYNC_LABEL_FAILED` | `auto-sync-failed` |
+| `AUTOSYNC_LABEL_NEEDS_HUMAN` | `needs-human` |
+| `AUTOSYNC_DRY_RUN` | `0` |
 
 ## VPS install
 
 The worker is meant to run as a dedicated user, not root.
 
 ```bash
-sudo useradd --system --create-home --shell /bin/bash pstack-sync
-sudo install -d -o pstack-sync -g pstack-sync /srv/dsh-sync /var/log/pstack-autosync
-sudo install -d -m 700 -o pstack-sync -g pstack-sync /home/pstack-sync/.ssh
-sudo install -m 600 -o pstack-sync -g pstack-sync /root/.ssh/dsh-sync_ed25519 /home/pstack-sync/.ssh/dsh-sync_ed25519
-sudo install -m 600 -o pstack-sync -g pstack-sync /root/.ssh/known_hosts /home/pstack-sync/.ssh/known_hosts
-sudo -u pstack-sync git config --global user.name pstack-autosync
-sudo -u pstack-sync git config --global user.email pstack-autosync@users.noreply.github.com
-sudo -u pstack-sync git clone git@github.com:paipaipai666/dsh-pstack.git /srv/dsh-sync/dsh-pstack
-sudo -u pstack-sync git -C /srv/dsh-sync/dsh-pstack submodule update --init --recursive
+sudo useradd --system --create-home --shell /bin/bash issue-sync
+sudo install -d -o issue-sync -g issue-sync /srv/issue-autosync /var/log/issue-autosync
+sudo install -d -m 700 -o issue-sync -g issue-sync /home/issue-sync/.ssh
+sudo install -m 600 -o issue-sync -g issue-sync /root/.ssh/dsh-sync_ed25519 /home/issue-sync/.ssh/dsh-sync_ed25519
+sudo install -m 600 -o issue-sync -g issue-sync /root/.ssh/known_hosts /home/issue-sync/.ssh/known_hosts
+sudo -u issue-sync git config --global user.name issue-autosync
+sudo -u issue-sync git config --global user.email issue-autosync@users.noreply.github.com
+sudo -u issue-sync git clone git@github.com:paipaipai666/dsh-pstack.git /srv/issue-autosync/dsh-pstack
+sudo -u issue-sync git -C /srv/issue-autosync/dsh-pstack submodule update --init --recursive
 ```
 
 Install and authenticate DSH for the same user:
 
 ```bash
-sudo -u pstack-sync -i dsh plugin --profile headless add @paipaipai666/dsh-pstack@latest
-sudo -u pstack-sync -i magpie dsh workbuddy/deepseek-v4.1-flash
-sudo -u pstack-sync -i gh auth login --hostname github.com --with-token < /etc/pstack-autosync.token
+sudo -u issue-sync -i dsh plugin --profile headless add @paipaipai666/dsh-pstack@latest
+sudo -u issue-sync -i magpie dsh workbuddy/deepseek-v4.1-flash
+sudo -u issue-sync -i gh auth login --hostname github.com --with-token < /etc/issue-autosync.token
 ```
 
-Create `/etc/pstack-autosync.env` with the non-secret settings and set its mode to `0600`. Put `GH_TOKEN` in the environment file only if the worker should use it instead of the user's `gh` login.
+Create `/etc/issue-autosync.env` with the non-secret settings and set its mode to `0600`. Put `GH_TOKEN` in the environment file only if the worker should use it instead of the user's `gh` login.
 
 ```bash
-sudo install -m 0600 /dev/null /etc/pstack-autosync.env
-sudo editor /etc/pstack-autosync.env
+sudo install -m 0600 /dev/null /etc/issue-autosync.env
+sudo editor /etc/issue-autosync.env
 ```
 
 Install the binary and units:
 
 ```bash
-sudo install -m 0755 bin/pstack-autosync-linux-amd64 /usr/local/bin/pstack-autosync
-sudo cp systemd/pstack-autosync.service /etc/systemd/system/
-sudo cp systemd/pstack-autosync.timer /etc/systemd/system/
+sudo install -m 0755 bin/issue-autosync-linux-amd64 /usr/local/bin/issue-autosync
+sudo cp systemd/issue-autosync.service /etc/systemd/system/
+sudo cp systemd/issue-autosync.timer /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now pstack-autosync.timer
+sudo systemctl enable --now issue-autosync.timer
 ```
 
 Check one run before enabling the timer:
 
 ```bash
-sudo -u pstack-sync bash -lc 'set -a; . /etc/pstack-autosync.env; set +a; /usr/local/bin/pstack-autosync --dry-run'
+sudo -u issue-sync bash -lc 'set -a; . /etc/issue-autosync.env; set +a; /usr/local/bin/issue-autosync --dry-run'
 ```
 
 ## Guardrails

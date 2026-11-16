@@ -1,0 +1,17 @@
+[Unit]
+Description=GitHub issue automation worker
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=issue-sync
+Group=issue-sync
+WorkingDirectory=/srv/issue-autosync
+EnvironmentFile=-/etc/issue-autosync.env
+ExecStart=/usr/local/bin/issue-autosync
+Nice=10
+TimeoutStartSec=2h
+NoNewPrivileges=true
+PrivateTmp=true
+LogsDirectory=issue-autosync
