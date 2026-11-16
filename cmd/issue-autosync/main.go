@@ -35,7 +35,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := worker.New(cfg).Run(ctx); err != nil {
+	workerClient, err := worker.New(cfg)
+	if err != nil {
+		log.Fatalf("create worker: %v", err)
+	}
+	if err := workerClient.Run(ctx); err != nil {
 		log.Fatalf("issue-autosync: %v", err)
 	}
 }

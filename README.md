@@ -2,14 +2,28 @@
 
 `issue-autosync` is a small Go worker that turns a labeled GitHub issue into an automated agent task. The pstack sync is one task profile, not the boundary of the project.
 
-The current pstack profile watches issues labelled `pstack-update`, runs DSH headless against the fork checkout, and opens a draft pull request. It never merges and never changes the base branch.
+The current pstack profile watches issues labelled `pstack-update`, runs the configured coding agent headlessly against the fork checkout, and opens a draft pull request. It never merges and never changes the base branch.
 
 ## Why Go
 
 - Single static binary. The VPS does not need a runtime installed for the worker.
 - The worker is a process orchestrator, not a compute service. Go keeps its memory overhead small.
-- `os/exec` and `encoding/json` cover the whole integration with `gh`, `git`, and `dsh`.
+- `os/exec` and `encoding/json` cover the whole integration with `gh`, `git`, and the selected agent.
 - The repository can be tested on Windows and cross-compiled for Linux.
+
+## Agents
+
+`AUTOSYNC_AGENT` selects the executor. The default is `dsh`; `pi` uses the Pi coding agent through `pi --print --no-session`. Both adapters receive the task prompt as a command-line argument. DSH persists a session ID in the issue metadata so a maintainer reply can continue the same conversation; Pi runs stateless because Pi 1.5.2 session creation and resume hang in headless mode, so a Pi continuation gets the maintainer answer plus the existing workspace state in a fresh prompt.
+
+For Pi, install the CLI and select it in `/etc/issue-autosync.env`:
+
+```bash
+npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+AUTOSYNC_AGENT=pi
+AUTOSYNC_PI_ARGS=--provider magpie --model workbuddy/deepseek-v4.1-flash
+```
+
+Pi has no permission-mode or approval-policy flags; it runs with its default read, bash, edit, and write tools in the configured workspace. Use a dedicated worker account or container so the agent cannot reach unrelated host data.
 
 ## State machine
 
@@ -18,10 +32,10 @@ GitHub labels are the durable state. The local process is stateless.
 | Label | Meaning |
 | --- | --- |
 | `pstack-update` | New update issue, waiting for a worker |
-| `auto-sync-running` | Worker claimed the issue and is running DSH |
+| `auto-sync-running` | Worker claimed the issue and is running the agent |
 | `auto-sync-done` | Draft pull request created, or no changes were needed |
-| `auto-sync-failed` | DSH or Git failed; the issue has the error tail |
-| `needs-human` | DSH wrote a decision request and is waiting for a maintainer reply |
+| `auto-sync-failed` | Agent or Git failed; the issue has the error tail |
+| `needs-human` | The agent wrote a decision request and is waiting for a maintainer reply |
 
 Issue body contract:
 
@@ -33,7 +47,7 @@ The worker refuses to start without this metadata.
 
 ## Decision protocol
 
-When DSH cannot settle a product decision, it writes `.dsh-decision.json` in the repository root:
+When the agent cannot settle a product decision, it writes `.dsh-decision.json` in the repository root:
 
 ```json
 {
@@ -53,19 +67,19 @@ When DSH cannot settle a product decision, it writes `.dsh-decision.json` in the
 
 The worker posts the questions to the issue and adds `needs-human`. It resumes only when an owner, member, or collaborator replies after the decision comment. The reply is used in a dedicated continuation prompt.
 
-When DSH emits a session event, the worker stores the session ID in the hidden issue metadata and resumes that same session after the reply. The `session` field is omitted for older issues; those fall back to a fresh DSH run with the reply in the prompt.
+When the agent emits a session event, the worker stores the session ID in the hidden issue metadata and resumes that same session after the reply. The `session` field is omitted for older issues; those fall back to a fresh agent run with the reply in the prompt.
 
 ## Task logs
 
-A separate DSH task-log pass is run after the implementation completes and asks DSH to write `.dsh-task-log.md` when the run produced something worth recording for maintainers. The log records the environment (ISO time, OS, DSH version, and the project version changed by the task when relevant) and any obstacles, better approaches found later, skill or plugin failures, and harness problems. If there is nothing worth recording, DSH skips the file.
+A separate agent task-log pass is run after the implementation completes and asks the agent to write `.dsh-task-log.md` when the run produced something worth recording for maintainers. The log records the environment (ISO time, OS, the agent version, and the project version changed by the task when relevant) and any obstacles, better approaches found later, skill or plugin failures, and harness problems. If there is nothing worth recording, the agent skips the file.
 
 The worker moves a non-empty log into `docs/fork/task-logs/` as `<date>-issue-<number>.md` before committing. The log therefore lands with the task PR when it is merged.
 
 ## Requirements
 
 - Go 1.25 or newer to build.
-- `git`, `gh`, `pnpm`, and `dsh` on the worker host.
-- A DSH profile with the pstack bundle installed.
+- `git`, `gh`, `pnpm`, and either `dsh` or `pi` on the worker host.
+- A DSH profile with the pstack bundle installed when `AUTOSYNC_AGENT=dsh`.
 - A GitHub token with `Contents`, `Issues`, `Pull requests`, and `Actions` write access.
 - A git deploy key, or an SSH key with push access to the fork.
 
@@ -95,10 +109,13 @@ All settings come from the environment. The defaults are suitable for the `issue
 | `AUTOSYNC_LOG_DIR` | `/var/log/issue-autosync` |
 | `AUTOSYNC_GH_COMMAND` | `gh` |
 | `AUTOSYNC_GIT_COMMAND` | `git` |
+| `AUTOSYNC_AGENT` | `dsh` |
 | `AUTOSYNC_DSH_COMMAND` | `dsh` |
 | `AUTOSYNC_DSH_PROFILE` | `headless` |
 | `AUTOSYNC_DSH_ARGS` | empty |
 | `AUTOSYNC_DSH_TIMEOUT` | `2h` |
+| `AUTOSYNC_PI_COMMAND` | `pi` |
+| `AUTOSYNC_PI_ARGS` | empty |
 | `AUTOSYNC_BRANCH_PREFIX` | `auto/pstack-` |
 | `AUTOSYNC_DECISION_FILE` | `.dsh-decision.json` |
 | `AUTOSYNC_LABEL_PENDING` | `pstack-update` |
@@ -124,12 +141,19 @@ sudo -u issue-sync git clone git@github.com:paipaipai666/dsh-pstack.git /srv/iss
 sudo -u issue-sync git -C /srv/issue-autosync/dsh-pstack submodule update --init --recursive
 ```
 
-Install and authenticate DSH for the same user:
+Install and authenticate the selected agent for the same user:
 
 ```bash
 sudo -u issue-sync -i dsh plugin --profile headless add @paipaipai666/dsh-pstack@latest
 sudo -u issue-sync -i magpie dsh workbuddy/deepseek-v4.1-flash
 sudo -u issue-sync -i gh auth login --hostname github.com --with-token < /etc/issue-autosync.token
+```
+
+For Pi, install it globally and authenticate a provider with `pi auth` or `--api-key` in `AUTOSYNC_PI_ARGS`:
+
+```bash
+sudo npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+sudo -u issue-sync -i pi auth login
 ```
 
 Create `/etc/issue-autosync.env` with the non-secret settings and set its mode to `0600`. Put `GH_TOKEN` in the environment file only if the worker should use it instead of the user's `gh` login.

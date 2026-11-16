@@ -24,10 +24,13 @@ type Config struct {
 	LogDir       string
 	GHCommand    string
 	GitCommand   string
+	Agent        string
 	DSHCommand   string
 	DSHProfile   string
 	DSHArgs      []string
 	DSHTimeout   time.Duration
+	PiCommand    string
+	PiArgs       []string
 	BranchPrefix string
 	DecisionFile string
 	Labels       Labels
@@ -43,6 +46,11 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	parts := strings.Split(repo, "/")
 	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 		return Config{}, fmt.Errorf("AUTOSYNC_REPO must be <owner>/<repo>, got %q", repo)
+	}
+
+	agent := value(getenv, "AUTOSYNC_AGENT", "dsh")
+	if agent != "dsh" && agent != "pi" {
+		return Config{}, fmt.Errorf("AUTOSYNC_AGENT must be dsh or pi, got %q", agent)
 	}
 
 	timeout := 2 * time.Hour
@@ -63,10 +71,13 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		LogDir:       value(getenv, "AUTOSYNC_LOG_DIR", "/var/log/issue-autosync"),
 		GHCommand:    value(getenv, "AUTOSYNC_GH_COMMAND", "gh"),
 		GitCommand:   value(getenv, "AUTOSYNC_GIT_COMMAND", "git"),
+		Agent:        agent,
 		DSHCommand:   value(getenv, "AUTOSYNC_DSH_COMMAND", "dsh"),
 		DSHProfile:   value(getenv, "AUTOSYNC_DSH_PROFILE", "headless"),
 		DSHArgs:      strings.Fields(getenv("AUTOSYNC_DSH_ARGS")),
 		DSHTimeout:   timeout,
+		PiCommand:    value(getenv, "AUTOSYNC_PI_COMMAND", "pi"),
+		PiArgs:       strings.Fields(getenv("AUTOSYNC_PI_ARGS")),
 		BranchPrefix: value(getenv, "AUTOSYNC_BRANCH_PREFIX", "auto/pstack-"),
 		DecisionFile: value(getenv, "AUTOSYNC_DECISION_FILE", ".dsh-decision.json"),
 		Labels: Labels{

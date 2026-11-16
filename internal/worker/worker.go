@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/paipaipai666/issue-autosync/internal/agent"
 	"github.com/paipaipai666/issue-autosync/internal/config"
 	"github.com/paipaipai666/issue-autosync/internal/execx"
 	"github.com/paipaipai666/issue-autosync/internal/gh"
@@ -26,17 +27,21 @@ type Worker struct {
 	Config    config.Config
 	GH        *gh.Client
 	Workspace *workspace.Manager
-	DSH       func(context.Context, config.Config, string, string) (execx.Result, error)
+	Agent     agent.Runner
 }
 
-func New(cfg config.Config) *Worker {
+func New(cfg config.Config) (*Worker, error) {
+	runner, err := agent.New(cfg)
+	if err != nil {
+		return nil, err
+	}
 	logger := log.Default()
 	return &Worker{
 		Config:    cfg,
 		GH:        gh.New(cfg.Repo, cfg.GHCommand, cfg.DryRun, logger),
 		Workspace: workspace.New(cfg, logger),
-		DSH:       runDSH,
-	}
+		Agent:     runner,
+	}, nil
 }
 
 func (worker *Worker) Run(ctx context.Context) error {
@@ -158,27 +163,27 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 	if resume {
 		session = meta.Session
 	}
-	logger.Printf("running DSH for issue #%d (%s -> %s)", issue.Number, meta.Current, meta.Latest)
-	result, dshErr := worker.DSH(ctx, worker.Config, taskPrompt, session)
+	logger.Printf("running %s for issue #%d (%s -> %s)", worker.Agent.Name(), issue.Number, meta.Current, meta.Latest)
+	result, agentErr := worker.Agent.Run(ctx, taskPrompt, session)
 	if result.Stdout != "" {
-		logger.Printf("dsh stdout tail:\n%s", execx.Tail(result.Stdout, 120))
+		logger.Printf("agent stdout tail:\n%s", execx.Tail(result.Stdout, 120))
 	}
 	if result.Stderr != "" {
-		logger.Printf("dsh stderr tail:\n%s", execx.Tail(result.Stderr, 120))
+		logger.Printf("agent stderr tail:\n%s", execx.Tail(result.Stderr, 120))
 	}
-	if dshErr != nil {
-		return worker.fail(ctx, issue.Number, "DSH 执行失败。", dshErr, logger)
+	if agentErr != nil {
+		return worker.fail(ctx, issue.Number, "Agent 执行失败。", agentErr, logger)
 	}
-	if detected := sessionIDFromOutput(result.Stdout); detected != "" && detected != meta.Session {
+	if detected := worker.Agent.SessionID(result.Stdout); detected != "" && detected != meta.Session {
 		meta.Session = detected
 		body, err := metadata.ReplaceIssueMetadata(issue.Body, meta)
 		if err != nil {
-			return worker.fail(ctx, issue.Number, "保存 DSH 会话失败。", err, logger)
+			return worker.fail(ctx, issue.Number, "保存会话失败。", err, logger)
 		}
 		if err := worker.GH.EditIssueBody(ctx, issue.Number, body); err != nil {
-			return worker.fail(ctx, issue.Number, "保存 DSH 会话失败。", err, logger)
+			return worker.fail(ctx, issue.Number, "保存会话失败。", err, logger)
 		}
-		logger.Printf("saved DSH session %s", detected)
+		logger.Printf("saved session %s", detected)
 	}
 
 	if decision, ok, decisionErr := readDecision(worker.Workspace.DecisionPath()); decisionErr != nil {
@@ -194,7 +199,7 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 	}
 
 	if result.ExitCode != 0 {
-		return worker.fail(ctx, issue.Number, "DSH 没有成功完成。", fmt.Errorf("exit code %d", result.ExitCode), logger)
+		return worker.fail(ctx, issue.Number, "Agent 没有成功完成。", fmt.Errorf("exit code %d", result.ExitCode), logger)
 	}
 
 	diffOK, diffOutput := worker.Workspace.DiffCheck(ctx)
@@ -208,8 +213,9 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 			Current:     meta.Current,
 			Latest:      meta.Latest,
 			Commit:      meta.Commit,
+			Agent:       worker.Agent.Name(),
 		})
-		logResult, logErr := worker.DSH(ctx, worker.Config, logPrompt, meta.Session)
+		logResult, logErr := worker.Agent.Run(ctx, logPrompt, meta.Session)
 		if logErr != nil {
 			logger.Printf("task log skipped for issue #%d: %v", issue.Number, logErr)
 		} else {
@@ -217,7 +223,7 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 				logger.Printf("task log stdout tail:\n%s", execx.Tail(logResult.Stdout, 40))
 			}
 			if logResult.ExitCode != 0 {
-				logger.Printf("task log DSH exited with code %d", logResult.ExitCode)
+				logger.Printf("task log agent exited with code %d", logResult.ExitCode)
 			}
 		}
 	}
@@ -231,7 +237,7 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 		return worker.fail(ctx, issue.Number, "提交任务结果失败。", err, logger)
 	}
 	if !changed {
-		worker.comment(ctx, issue.Number, "DSH 完成，但没有产生任何修改。", logger)
+		worker.comment(ctx, issue.Number, "Agent 完成，但没有产生任何修改。", logger)
 		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Done}, []string{worker.Config.Labels.Running}, logger)
 		return nil
 	}
@@ -358,38 +364,6 @@ func (worker *Worker) printDryRun(ctx context.Context) error {
 		fmt.Println(prompt.Initial(prompt.Options{IssueNumber: issue.Number, Current: meta.Current, Latest: meta.Latest, Commit: meta.Commit}))
 	}
 	return nil
-}
-
-func runDSH(ctx context.Context, cfg config.Config, taskPrompt, session string) (execx.Result, error) {
-	args := []string{
-		"--profile", cfg.DSHProfile,
-		"--permission-mode", "workspace-write",
-		"--approval-policy", "never",
-		"--add-dir", filepath.Join(cfg.Workspace, ".git"),
-		"--json",
-	}
-	if session != "" {
-		args = append(args, "--session-id", session)
-	}
-	args = append(args, cfg.DSHArgs...)
-	args = append(args, taskPrompt)
-	return execx.Run(ctx, cfg.DSHCommand, args, execx.Options{Dir: cfg.Workspace, Timeout: cfg.DSHTimeout})
-}
-
-func sessionIDFromOutput(output string) string {
-	for _, line := range strings.Split(output, "\n") {
-		var event struct {
-			Type      string `json:"type"`
-			SessionID string `json:"sessionId"`
-		}
-		if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &event); err != nil {
-			continue
-		}
-		if event.Type == "session" && event.SessionID != "" {
-			return event.SessionID
-		}
-	}
-	return ""
 }
 
 func readDecision(path string) (metadata.Decision, bool, error) {

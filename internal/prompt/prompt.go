@@ -22,6 +22,7 @@ type TaskLogOptions struct {
 	Current     string
 	Latest      string
 	Commit      string
+	Agent       string
 }
 
 func Initial(options Options) string {
@@ -75,6 +76,10 @@ func TaskLog(options TaskLogOptions) string {
 	if commit == "" {
 		commit = "(not provided)"
 	}
+	agent := options.Agent
+	if agent == "" {
+		agent = "dsh"
+	}
 	lines := []string{
 		"You are writing a maintainer task log for a completed automated GitHub issue task.",
 		"",
@@ -84,7 +89,7 @@ func TaskLog(options TaskLogOptions) string {
 		"",
 		"Review what happened in this task. Write `.dsh-task-log.md` at the repository root only if there is something worth recording for maintainers.",
 		"Record blockers, skills or plugins that did not work, better approaches found only after implementation, harness problems, and other issues that would help the next maintainer.",
-		"The file must include the current ISO 8601 time with timezone, operating system (`uname -a`), DSH version (`dsh --version`), and the project version changed by this task (`pstack/plugin.json` for pstack tasks).",
+		fmt.Sprintf("The file must include the current ISO 8601 time with timezone, operating system (`uname -a`), the agent version (`%s --version`), and the project version changed by this task (`pstack/plugin.json` for pstack tasks).", agent),
 		"Use these sections: `# Task log`, `## Environment`, `## Obstacles`, `## Better approaches`, `## Harness`.",
 		"If there is nothing worth recording, do not create the file.",
 		"",

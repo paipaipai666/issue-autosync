@@ -10,18 +10,6 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/gh"
 )
 
-func TestSessionIDFromOutput(t *testing.T) {
-	output := `{"type":"status","phase":"turn_start"}
-{"type":"session","sessionId":"session-a7e4e66a-d4cb-4936-8e27-d83585e250db","cwd":"/repo"}
-{"type":"final","text":"ok"}`
-	if got := sessionIDFromOutput(output); got != "session-a7e4e66a-d4cb-4936-8e27-d83585e250db" {
-		t.Fatalf("sessionIDFromOutput() = %q", got)
-	}
-	if got := sessionIDFromOutput(`{"type":"status"}`); got != "" {
-		t.Fatalf("sessionIDFromOutput() = %q, want empty", got)
-	}
-}
-
 func TestPromoteTaskLog(t *testing.T) {
 	workspace := t.TempDir()
 	worker := &Worker{Config: config.Config{Workspace: workspace}}
