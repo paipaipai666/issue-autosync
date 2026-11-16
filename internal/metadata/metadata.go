@@ -114,7 +114,7 @@ func RenderDecisionComment(decision Decision) (string, error) {
 	}
 
 	var builder strings.Builder
-	builder.WriteString("## pstack auto-sync 需要你的决定\n\n")
+	builder.WriteString("## 自动化任务需要你的决定\n\n")
 	builder.WriteString("代码已经推进到需要维护者判断的地方，任务暂停，未创建草稿 PR。\n\n")
 	for index, question := range decision.Questions {
 		fmt.Fprintf(&builder, "### %d. %s\n\n", index+1, question.Question)

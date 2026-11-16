@@ -1,8 +1,8 @@
-# pstack-autosync
+# Issue automation worker
 
-`pstack-autosync` is a small Go worker that turns a GitHub issue into a pstack update task.
+`pstack-autosync` is a small Go worker that turns a labeled GitHub issue into an automated agent task. The pstack sync is one task profile, not the boundary of the project.
 
-It watches issues labelled `pstack-update`, runs DSH headless against the fork checkout, and opens a draft pull request. It never merges and never changes the base branch.
+The current pstack profile watches issues labelled `pstack-update`, runs DSH headless against the fork checkout, and opens a draft pull request. It never merges and never changes the base branch.
 
 ## Why Go
 
@@ -57,9 +57,9 @@ When DSH emits a session event, the worker stores the session ID in the hidden i
 
 ## Task logs
 
-DSH is asked to write `.dsh-task-log.md` when a run produced something worth recording for maintainers. The log records the environment (ISO time, OS, DSH version, bundled pstack version) and any obstacles, better approaches found later, skill or plugin failures, and harness problems. If there is nothing worth recording, DSH skips the file.
+DSH is asked to write `.dsh-task-log.md` when a run produced something worth recording for maintainers. The log records the environment (ISO time, OS, DSH version, and the project version changed by the task when relevant) and any obstacles, better approaches found later, skill or plugin failures, and harness problems. If there is nothing worth recording, DSH skips the file.
 
-The worker moves a non-empty log into `docs/fork/task-logs/` as `<date>-pstack-<version>-issue-<number>.md` before committing. The log therefore lands with the sync PR when it is merged.
+The worker moves a non-empty log into `docs/fork/task-logs/` as `<date>-issue-<number>.md` before committing. The log therefore lands with the task PR when it is merged.
 
 ## Requirements
 

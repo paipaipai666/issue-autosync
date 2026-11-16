@@ -8,7 +8,6 @@ import (
 
 	"github.com/paipaipai666/pstack-autosync/internal/config"
 	"github.com/paipaipai666/pstack-autosync/internal/gh"
-	"github.com/paipaipai666/pstack-autosync/internal/metadata"
 )
 
 func TestSessionIDFromOutput(t *testing.T) {
@@ -29,14 +28,14 @@ func TestPromoteTaskLog(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, ".dsh-task-log.md"), []byte("# Task log\n\nNothing notable.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := worker.promoteTaskLog(metadata.IssueMetadata{Latest: "0.15.42"}, 7, nil); err != nil {
+	if err := worker.promoteTaskLog(7, nil); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(filepath.Join(workspace, "docs", "fork", "task-logs"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || !strings.Contains(entries[0].Name(), "pstack-0.15.42-issue-7.md") {
+	if len(entries) != 1 || !strings.Contains(entries[0].Name(), "issue-7.md") {
 		t.Fatalf("unexpected task log entries: %v", entries)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, ".dsh-task-log.md")); !os.IsNotExist(err) {
@@ -50,7 +49,7 @@ func TestPromoteTaskLogSkipsEmpty(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, ".dsh-task-log.md"), []byte(" \n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := worker.promoteTaskLog(metadata.IssueMetadata{Latest: "0.15.42"}, 8, nil); err != nil {
+	if err := worker.promoteTaskLog(8, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, ".dsh-task-log.md")); !os.IsNotExist(err) {

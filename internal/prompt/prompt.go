@@ -20,10 +20,10 @@ func Build(options Options) string {
 	}
 
 	lines := []string{
-		"You are running the pstack auto-sync task for the DSH fork in this repository.",
+		"You are running an automated GitHub issue task in this repository.",
 		"",
 		fmt.Sprintf("Issue: #%d", options.IssueNumber),
-		fmt.Sprintf("Goal: update the bundled pstack from %s to %s.", options.Current, options.Latest),
+		fmt.Sprintf("Issue goal: update the bundled pstack from %s to %s.", options.Current, options.Latest),
 		fmt.Sprintf("Upstream commit: %s", commit),
 		"",
 		"Before editing, read these files and follow them:",
@@ -44,8 +44,8 @@ func Build(options Options) string {
 		"",
 		"Before finishing, decide whether this task produced anything worth recording for maintainers.",
 		"If you hit a blocker, found a better approach only after the implementation, found a skill or plugin that did not work, or saw a harness problem, write `.dsh-task-log.md` at the repository root.",
-		"The task log must include the current ISO 8601 time with timezone, operating system (`uname -a`), DSH version (`dsh --version`), and bundled pstack version (`pstack/plugin.json`).",
-		"Use these sections: `# Task log`, `## Environment`, `## Obstacles`, `## Better approaches`, `## Harness and pstack notes`.",
+		"The task log must include the current ISO 8601 time with timezone, operating system (`uname -a`), DSH version (`dsh --version`), and the project version changed by this task (`pstack/plugin.json` for pstack tasks).",
+		"Use these sections: `# Task log`, `## Environment`, `## Obstacles`, `## Better approaches`, `## Harness`.",
 		"If there is nothing worth recording, do not create the file.",
 		"",
 		"Do not run the full `pnpm exec vp run ci` on this VPS. GitHub Actions runs the full gate.",
@@ -63,7 +63,7 @@ func Build(options Options) string {
 			"The maintainer answered the previous decision request:",
 			strings.TrimSpace(options.Answers),
 			"",
-			"Resume from the current workspace state. Keep the earlier changes and finish the sync.",
+			"Resume from the current workspace state. Keep the earlier changes and finish the task.",
 		)
 	}
 

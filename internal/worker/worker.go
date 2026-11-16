@@ -90,7 +90,7 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 
 	meta, err := metadata.ParseIssueMetadata(issue.Body)
 	if err != nil {
-		worker.comment(ctx, issue.Number, fmt.Sprintf("无法读取 pstack 同步信息，任务失败。\n\n`%s`", err.Error()), logger)
+		worker.comment(ctx, issue.Number, fmt.Sprintf("无法读取任务信息，任务失败。\n\n`%s`", err.Error()), logger)
 		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Failed}, []string{worker.Config.Labels.Running, worker.Config.Labels.NeedsHuman}, logger)
 		return nil
 	}
@@ -100,7 +100,7 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 		return worker.fail(ctx, issue.Number, "版本号无法比较。", compareErr, logger)
 	}
 	if comparison <= 0 {
-		worker.comment(ctx, issue.Number, fmt.Sprintf("上游 pstack 已经是 %s，无需更新。", meta.Current), logger)
+		worker.comment(ctx, issue.Number, fmt.Sprintf("任务目标版本已经是 %s，无需更新。", meta.Current), logger)
 		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Done}, []string{worker.Config.Labels.Pending, worker.Config.Labels.Running}, logger)
 		return nil
 	}
@@ -146,7 +146,7 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 	if resume {
 		session = meta.Session
 	}
-	logger.Printf("running DSH for pstack %s -> %s", meta.Current, meta.Latest)
+	logger.Printf("running DSH for issue #%d (%s -> %s)", issue.Number, meta.Current, meta.Latest)
 	result, dshErr := worker.DSH(ctx, worker.Config, taskPrompt, session)
 	if result.Stdout != "" {
 		logger.Printf("dsh stdout tail:\n%s", execx.Tail(result.Stdout, 120))
@@ -190,13 +190,13 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 		return worker.fail(ctx, issue.Number, "工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
 	}
 
-	if err := worker.promoteTaskLog(meta, issue.Number, logger); err != nil {
+	if err := worker.promoteTaskLog(issue.Number, logger); err != nil {
 		return worker.fail(ctx, issue.Number, "整理任务日志失败。", err, logger)
 	}
 
-	changed, err := worker.Workspace.CommitAll(ctx, fmt.Sprintf("chore: sync pstack to %s (#%d)", meta.Latest, issue.Number))
+	changed, err := worker.Workspace.CommitAll(ctx, fmt.Sprintf("chore: apply automated changes for issue #%d", issue.Number))
 	if err != nil {
-		return worker.fail(ctx, issue.Number, "提交同步结果失败。", err, logger)
+		return worker.fail(ctx, issue.Number, "提交任务结果失败。", err, logger)
 	}
 	if !changed {
 		worker.comment(ctx, issue.Number, "DSH 完成，但没有产生任何修改。", logger)
@@ -234,7 +234,7 @@ func (worker *Worker) claim(ctx context.Context, number int, logger *logging.Log
 	return true, nil
 }
 
-func (worker *Worker) promoteTaskLog(meta metadata.IssueMetadata, issueNumber int, logger *logging.Logger) error {
+func (worker *Worker) promoteTaskLog(issueNumber int, logger *logging.Logger) error {
 	source := filepath.Join(worker.Config.Workspace, ".dsh-task-log.md")
 	data, err := os.ReadFile(source)
 	if errors.Is(err, os.ErrNotExist) {
@@ -250,7 +250,7 @@ func (worker *Worker) promoteTaskLog(meta metadata.IssueMetadata, issueNumber in
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	base := fmt.Sprintf("%s-pstack-%s-issue-%d", time.Now().Format("2006-01-02"), version.Normalize(meta.Latest), issueNumber)
+	base := fmt.Sprintf("%s-issue-%d", time.Now().Format("2006-01-02"), issueNumber)
 	for suffix := 1; ; suffix++ {
 		name := base + ".md"
 		if suffix > 1 {
@@ -279,8 +279,8 @@ func (worker *Worker) ensureDraftPR(ctx context.Context, issue gh.Issue, meta me
 	if existing != nil {
 		return *existing, nil
 	}
-	body := fmt.Sprintf("Automated pstack sync for issue #%d.\n\n- Current: `%s`\n- Latest: `%s`\n- Upstream commit: `%s`\n- Issue: %s\n\nThis PR was created as a draft by pstack-autosync. Review and merge manually.", issue.Number, meta.Current, meta.Latest, meta.Commit, issue.URL)
-	return worker.GH.CreateDraftPR(ctx, worker.Config.BaseBranch, branch, fmt.Sprintf("chore: sync pstack to %s", meta.Latest), body)
+	body := fmt.Sprintf("Automated task for issue #%d.\n\n- Current: `%s`\n- Latest: `%s`\n- Upstream commit: `%s`\n- Issue: %s\n\nThis PR was created as a draft by pstack-autosync. Review and merge manually.", issue.Number, meta.Current, meta.Latest, meta.Commit, issue.URL)
+	return worker.GH.CreateDraftPR(ctx, worker.Config.BaseBranch, branch, fmt.Sprintf("Automated task for issue #%d", issue.Number), body)
 }
 
 func (worker *Worker) fail(ctx context.Context, number int, message string, cause error, logger *logging.Logger) error {
