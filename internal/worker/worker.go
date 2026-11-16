@@ -207,24 +207,22 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 		return worker.fail(ctx, issue.Number, "工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
 	}
 
-	if meta.Session != "" {
-		logPrompt := prompt.TaskLog(prompt.TaskLogOptions{
-			IssueNumber: issue.Number,
-			Current:     meta.Current,
-			Latest:      meta.Latest,
-			Commit:      meta.Commit,
-			Agent:       worker.Agent.Name(),
-		})
-		logResult, logErr := worker.Agent.Run(ctx, logPrompt, meta.Session)
-		if logErr != nil {
-			logger.Printf("task log skipped for issue #%d: %v", issue.Number, logErr)
-		} else {
-			if logResult.Stdout != "" {
-				logger.Printf("task log stdout tail:\n%s", execx.Tail(logResult.Stdout, 40))
-			}
-			if logResult.ExitCode != 0 {
-				logger.Printf("task log agent exited with code %d", logResult.ExitCode)
-			}
+	logPrompt := prompt.TaskLog(prompt.TaskLogOptions{
+		IssueNumber: issue.Number,
+		Current:     meta.Current,
+		Latest:      meta.Latest,
+		Commit:      meta.Commit,
+		Agent:       worker.Agent.Name(),
+	})
+	logResult, logErr := worker.Agent.Run(ctx, logPrompt, meta.Session)
+	if logErr != nil {
+		logger.Printf("task log skipped for issue #%d: %v", issue.Number, logErr)
+	} else {
+		if logResult.Stdout != "" {
+			logger.Printf("task log stdout tail:\n%s", execx.Tail(logResult.Stdout, 40))
+		}
+		if logResult.ExitCode != 0 {
+			logger.Printf("task log agent exited with code %d", logResult.ExitCode)
 		}
 	}
 
