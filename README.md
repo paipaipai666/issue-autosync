@@ -107,6 +107,11 @@ The worker is meant to run as a dedicated user, not root.
 ```bash
 sudo useradd --system --create-home --shell /bin/bash pstack-sync
 sudo install -d -o pstack-sync -g pstack-sync /srv/dsh-sync /var/log/pstack-autosync
+sudo install -d -m 700 -o pstack-sync -g pstack-sync /home/pstack-sync/.ssh
+sudo install -m 600 -o pstack-sync -g pstack-sync /root/.ssh/dsh-sync_ed25519 /home/pstack-sync/.ssh/dsh-sync_ed25519
+sudo install -m 600 -o pstack-sync -g pstack-sync /root/.ssh/known_hosts /home/pstack-sync/.ssh/known_hosts
+sudo -u pstack-sync git config --global user.name pstack-autosync
+sudo -u pstack-sync git config --global user.email pstack-autosync@users.noreply.github.com
 sudo -u pstack-sync git clone git@github.com:paipaipai666/dsh-pstack.git /srv/dsh-sync/dsh-pstack
 sudo -u pstack-sync git -C /srv/dsh-sync/dsh-pstack submodule update --init --recursive
 ```
@@ -115,6 +120,7 @@ Install and authenticate DSH for the same user:
 
 ```bash
 sudo -u pstack-sync -i dsh plugin --profile headless add @paipaipai666/dsh-pstack@latest
+sudo -u pstack-sync -i magpie dsh workbuddy/deepseek-v4.1-flash
 sudo -u pstack-sync -i gh auth login --hostname github.com --with-token < /etc/pstack-autosync.token
 ```
 
