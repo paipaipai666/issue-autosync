@@ -6,6 +6,18 @@ import (
 	"github.com/paipaipai666/pstack-autosync/internal/gh"
 )
 
+func TestSessionIDFromOutput(t *testing.T) {
+	output := `{"type":"status","phase":"turn_start"}
+{"type":"session","sessionId":"session-a7e4e66a-d4cb-4936-8e27-d83585e250db","cwd":"/repo"}
+{"type":"final","text":"ok"}`
+	if got := sessionIDFromOutput(output); got != "session-a7e4e66a-d4cb-4936-8e27-d83585e250db" {
+		t.Fatalf("sessionIDFromOutput() = %q", got)
+	}
+	if got := sessionIDFromOutput(`{"type":"status"}`); got != "" {
+		t.Fatalf("sessionIDFromOutput() = %q, want empty", got)
+	}
+}
+
 func TestFindDecisionReply(t *testing.T) {
 	comments := []gh.Comment{
 		{Body: "starting", AuthorAssociation: "OWNER"},

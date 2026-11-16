@@ -25,7 +25,7 @@ type Worker struct {
 	Config    config.Config
 	GH        *gh.Client
 	Workspace *workspace.Manager
-	DSH       func(context.Context, config.Config, string) (execx.Result, error)
+	DSH       func(context.Context, config.Config, string, string) (execx.Result, error)
 }
 
 func New(cfg config.Config) *Worker {
@@ -141,8 +141,12 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 		Commit:      meta.Commit,
 		Answers:     answer,
 	})
+	session := ""
+	if resume {
+		session = meta.Session
+	}
 	logger.Printf("running DSH for pstack %s -> %s", meta.Current, meta.Latest)
-	result, dshErr := worker.DSH(ctx, worker.Config, taskPrompt)
+	result, dshErr := worker.DSH(ctx, worker.Config, taskPrompt, session)
 	if result.Stdout != "" {
 		logger.Printf("dsh stdout tail:\n%s", execx.Tail(result.Stdout, 120))
 	}
@@ -151,6 +155,17 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 	}
 	if dshErr != nil {
 		return worker.fail(ctx, issue.Number, "DSH 执行失败。", dshErr, logger)
+	}
+	if detected := sessionIDFromOutput(result.Stdout); detected != "" && detected != meta.Session {
+		meta.Session = detected
+		body, err := metadata.ReplaceIssueMetadata(issue.Body, meta)
+		if err != nil {
+			return worker.fail(ctx, issue.Number, "保存 DSH 会话失败。", err, logger)
+		}
+		if err := worker.GH.EditIssueBody(ctx, issue.Number, body); err != nil {
+			return worker.fail(ctx, issue.Number, "保存 DSH 会话失败。", err, logger)
+		}
+		logger.Printf("saved DSH session %s", detected)
 	}
 
 	if decision, ok, decisionErr := readDecision(worker.Workspace.DecisionPath()); decisionErr != nil {
@@ -271,7 +286,7 @@ func (worker *Worker) printDryRun(ctx context.Context) error {
 	return nil
 }
 
-func runDSH(ctx context.Context, cfg config.Config, taskPrompt string) (execx.Result, error) {
+func runDSH(ctx context.Context, cfg config.Config, taskPrompt, session string) (execx.Result, error) {
 	args := []string{
 		"--profile", cfg.DSHProfile,
 		"--permission-mode", "workspace-write",
@@ -279,9 +294,28 @@ func runDSH(ctx context.Context, cfg config.Config, taskPrompt string) (execx.Re
 		"--add-dir", filepath.Join(cfg.Workspace, ".git"),
 		"--json",
 	}
+	if session != "" {
+		args = append(args, "--session-id", session)
+	}
 	args = append(args, cfg.DSHArgs...)
 	args = append(args, taskPrompt)
 	return execx.Run(ctx, cfg.DSHCommand, args, execx.Options{Dir: cfg.Workspace, Timeout: cfg.DSHTimeout})
+}
+
+func sessionIDFromOutput(output string) string {
+	for _, line := range strings.Split(output, "\n") {
+		var event struct {
+			Type      string `json:"type"`
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(line)), &event); err != nil {
+			continue
+		}
+		if event.Type == "session" && event.SessionID != "" {
+			return event.SessionID
+		}
+	}
+	return ""
 }
 
 func readDecision(path string) (metadata.Decision, bool, error) {

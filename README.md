@@ -53,6 +53,8 @@ When DSH cannot settle a product decision, it writes `.dsh-decision.json` in the
 
 The worker posts the questions to the issue and adds `needs-human`. It resumes only when an owner, member, or collaborator replies after the decision comment. The reply is passed back into the DSH prompt.
 
+When DSH emits a session event, the worker stores the session ID in the hidden issue metadata and resumes that same session after the reply. The `session` field is omitted for older issues; those fall back to a fresh DSH run with the reply in the prompt.
+
 ## Requirements
 
 - Go 1.25 or newer to build.

@@ -6,13 +6,31 @@ import (
 )
 
 func TestParseIssueMetadata(t *testing.T) {
-	body := "Update pstack\n\n" + RenderIssueMetadata(IssueMetadata{Current: "0.15.36", Latest: "0.15.42", Commit: "abc123"})
+	body := "Update pstack\n\n" + RenderIssueMetadata(IssueMetadata{Current: "0.15.36", Latest: "0.15.42", Commit: "abc123", Session: "session-123"})
 	got, err := ParseIssueMetadata(body)
 	if err != nil {
 		t.Fatalf("ParseIssueMetadata() error = %v", err)
 	}
-	if got.Current != "0.15.36" || got.Latest != "0.15.42" || got.Commit != "abc123" {
+	if got.Current != "0.15.36" || got.Latest != "0.15.42" || got.Commit != "abc123" || got.Session != "session-123" {
 		t.Fatalf("unexpected metadata: %+v", got)
+	}
+}
+
+func TestReplaceIssueMetadata(t *testing.T) {
+	body := "Update pstack\n\n" + RenderIssueMetadata(IssueMetadata{Current: "0.15.36", Latest: "0.15.42"})
+	replaced, err := ReplaceIssueMetadata(body, IssueMetadata{Current: "0.15.36", Latest: "0.15.42", Session: "session-123"})
+	if err != nil {
+		t.Fatalf("ReplaceIssueMetadata() error = %v", err)
+	}
+	got, err := ParseIssueMetadata(replaced)
+	if err != nil {
+		t.Fatalf("ParseIssueMetadata() error = %v", err)
+	}
+	if got.Session != "session-123" {
+		t.Fatalf("session = %q, want session-123", got.Session)
+	}
+	if !strings.HasPrefix(replaced, "Update pstack\n\n") {
+		t.Fatalf("ReplaceIssueMetadata() lost the issue body prefix: %q", replaced)
 	}
 }
 

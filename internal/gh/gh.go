@@ -115,6 +115,16 @@ func (client *Client) EditLabels(ctx context.Context, number int, add, remove []
 	return err
 }
 
+func (client *Client) EditIssueBody(ctx context.Context, number int, body string) error {
+	args := []string{"issue", "edit", strconv.Itoa(number), "--repo", client.Repo, "--body", body}
+	if client.DryRun {
+		client.Logger.Printf("[dry-run] gh %s", strings.Join(args, " "))
+		return nil
+	}
+	_, err := client.text(ctx, args...)
+	return err
+}
+
 func (client *Client) Comment(ctx context.Context, number int, body string) error {
 	body = strings.TrimRight(body, "\n") + "\n\n<!-- dsh-worker -->"
 	if client.DryRun {

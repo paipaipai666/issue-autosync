@@ -13,6 +13,7 @@ type IssueMetadata struct {
 	Current string `json:"current"`
 	Latest  string `json:"latest"`
 	Commit  string `json:"commit,omitempty"`
+	Session string `json:"session,omitempty"`
 }
 
 type Option struct {
@@ -44,6 +45,7 @@ func ParseIssueMetadata(body string) (IssueMetadata, error) {
 	result.Current = strings.TrimSpace(result.Current)
 	result.Latest = strings.TrimSpace(result.Latest)
 	result.Commit = strings.TrimSpace(result.Commit)
+	result.Session = strings.TrimSpace(result.Session)
 	if result.Current == "" {
 		return IssueMetadata{}, fmt.Errorf("issue metadata is missing current")
 	}
@@ -56,6 +58,14 @@ func ParseIssueMetadata(body string) (IssueMetadata, error) {
 func RenderIssueMetadata(value IssueMetadata) string {
 	encoded, _ := json.Marshal(value)
 	return fmt.Sprintf("<!-- dsh-pstack-sync %s -->", encoded)
+}
+
+func ReplaceIssueMetadata(body string, value IssueMetadata) (string, error) {
+	location := metadataPattern.FindStringIndex(body)
+	if location == nil {
+		return "", fmt.Errorf("issue is missing dsh-pstack-sync metadata")
+	}
+	return body[:location[0]] + RenderIssueMetadata(value) + body[location[1]:], nil
 }
 
 func IsWorkerComment(body string) bool {
