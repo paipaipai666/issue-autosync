@@ -1,9 +1,14 @@
 package worker
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/paipaipai666/pstack-autosync/internal/config"
 	"github.com/paipaipai666/pstack-autosync/internal/gh"
+	"github.com/paipaipai666/pstack-autosync/internal/metadata"
 )
 
 func TestSessionIDFromOutput(t *testing.T) {
@@ -15,6 +20,41 @@ func TestSessionIDFromOutput(t *testing.T) {
 	}
 	if got := sessionIDFromOutput(`{"type":"status"}`); got != "" {
 		t.Fatalf("sessionIDFromOutput() = %q, want empty", got)
+	}
+}
+
+func TestPromoteTaskLog(t *testing.T) {
+	workspace := t.TempDir()
+	worker := &Worker{Config: config.Config{Workspace: workspace}}
+	if err := os.WriteFile(filepath.Join(workspace, ".dsh-task-log.md"), []byte("# Task log\n\nNothing notable.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.promoteTaskLog(metadata.IssueMetadata{Latest: "0.15.42"}, 7, nil); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(workspace, "docs", "fork", "task-logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || !strings.Contains(entries[0].Name(), "pstack-0.15.42-issue-7.md") {
+		t.Fatalf("unexpected task log entries: %v", entries)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, ".dsh-task-log.md")); !os.IsNotExist(err) {
+		t.Fatalf("source task log still exists: %v", err)
+	}
+}
+
+func TestPromoteTaskLogSkipsEmpty(t *testing.T) {
+	workspace := t.TempDir()
+	worker := &Worker{Config: config.Config{Workspace: workspace}}
+	if err := os.WriteFile(filepath.Join(workspace, ".dsh-task-log.md"), []byte(" \n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.promoteTaskLog(metadata.IssueMetadata{Latest: "0.15.42"}, 8, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, ".dsh-task-log.md")); !os.IsNotExist(err) {
+		t.Fatalf("empty task log was not removed: %v", err)
 	}
 }
 

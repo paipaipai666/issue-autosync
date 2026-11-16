@@ -55,6 +55,12 @@ The worker posts the questions to the issue and adds `needs-human`. It resumes o
 
 When DSH emits a session event, the worker stores the session ID in the hidden issue metadata and resumes that same session after the reply. The `session` field is omitted for older issues; those fall back to a fresh DSH run with the reply in the prompt.
 
+## Task logs
+
+DSH is asked to write `.dsh-task-log.md` when a run produced something worth recording for maintainers. The log records the environment (ISO time, OS, DSH version, bundled pstack version) and any obstacles, better approaches found later, skill or plugin failures, and harness problems. If there is nothing worth recording, DSH skips the file.
+
+The worker moves a non-empty log into `docs/fork/task-logs/` as `<date>-pstack-<version>-issue-<number>.md` before committing. The log therefore lands with the sync PR when it is merged.
+
 ## Requirements
 
 - Go 1.25 or newer to build.

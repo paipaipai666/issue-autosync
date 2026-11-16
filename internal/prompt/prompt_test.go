@@ -13,7 +13,7 @@ func TestBuildIncludesTaskAndAnswers(t *testing.T) {
 		Commit:      "abc123",
 		Answers:     "1A",
 	})
-	for _, fragment := range []string{"Issue: #12", "0.15.36 to 0.15.42", "abc123", "1A", "Do not commit, push"} {
+	for _, fragment := range []string{"Issue: #12", "0.15.36 to 0.15.42", "abc123", "1A", "Do not commit, push", ".dsh-task-log.md"} {
 		if !strings.Contains(got, fragment) {
 			t.Fatalf("prompt missing %q:\n%s", fragment, got)
 		}

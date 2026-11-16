@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/paipaipai666/pstack-autosync/internal/config"
 	"github.com/paipaipai666/pstack-autosync/internal/execx"
@@ -189,6 +190,10 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 		return worker.fail(ctx, issue.Number, "工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
 	}
 
+	if err := worker.promoteTaskLog(meta, issue.Number, logger); err != nil {
+		return worker.fail(ctx, issue.Number, "整理任务日志失败。", err, logger)
+	}
+
 	changed, err := worker.Workspace.CommitAll(ctx, fmt.Sprintf("chore: sync pstack to %s (#%d)", meta.Latest, issue.Number))
 	if err != nil {
 		return worker.fail(ctx, issue.Number, "提交同步结果失败。", err, logger)
@@ -227,6 +232,43 @@ func (worker *Worker) claim(ctx context.Context, number int, logger *logging.Log
 		return false, err
 	}
 	return true, nil
+}
+
+func (worker *Worker) promoteTaskLog(meta metadata.IssueMetadata, issueNumber int, logger *logging.Logger) error {
+	source := filepath.Join(worker.Config.Workspace, ".dsh-task-log.md")
+	data, err := os.ReadFile(source)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(data)) == "" {
+		return os.Remove(source)
+	}
+	dir := filepath.Join(worker.Config.Workspace, "docs", "fork", "task-logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	base := fmt.Sprintf("%s-pstack-%s-issue-%d", time.Now().Format("2006-01-02"), version.Normalize(meta.Latest), issueNumber)
+	for suffix := 1; ; suffix++ {
+		name := base + ".md"
+		if suffix > 1 {
+			name = fmt.Sprintf("%s-%d.md", base, suffix)
+		}
+		destination := filepath.Join(dir, name)
+		if _, statErr := os.Stat(destination); errors.Is(statErr, os.ErrNotExist) {
+			if err := os.Rename(source, destination); err != nil {
+				return err
+			}
+			if logger != nil {
+				logger.Printf("saved task log %s", destination)
+			}
+			return nil
+		} else if statErr != nil {
+			return statErr
+		}
+	}
 }
 
 func (worker *Worker) ensureDraftPR(ctx context.Context, issue gh.Issue, meta metadata.IssueMetadata, branch string) (gh.PullRequest, error) {
