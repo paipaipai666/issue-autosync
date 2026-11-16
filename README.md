@@ -51,13 +51,13 @@ When DSH cannot settle a product decision, it writes `.dsh-decision.json` in the
 }
 ```
 
-The worker posts the questions to the issue and adds `needs-human`. It resumes only when an owner, member, or collaborator replies after the decision comment. The reply is passed back into the DSH prompt.
+The worker posts the questions to the issue and adds `needs-human`. It resumes only when an owner, member, or collaborator replies after the decision comment. The reply is used in a dedicated continuation prompt.
 
 When DSH emits a session event, the worker stores the session ID in the hidden issue metadata and resumes that same session after the reply. The `session` field is omitted for older issues; those fall back to a fresh DSH run with the reply in the prompt.
 
 ## Task logs
 
-DSH is asked to write `.dsh-task-log.md` when a run produced something worth recording for maintainers. The log records the environment (ISO time, OS, DSH version, and the project version changed by the task when relevant) and any obstacles, better approaches found later, skill or plugin failures, and harness problems. If there is nothing worth recording, DSH skips the file.
+A separate DSH task-log pass is run after the implementation completes and asks DSH to write `.dsh-task-log.md` when the run produced something worth recording for maintainers. The log records the environment (ISO time, OS, DSH version, and the project version changed by the task when relevant) and any obstacles, better approaches found later, skill or plugin failures, and harness problems. If there is nothing worth recording, DSH skips the file.
 
 The worker moves a non-empty log into `docs/fork/task-logs/` as `<date>-issue-<number>.md` before committing. The log therefore lands with the task PR when it is merged.
 

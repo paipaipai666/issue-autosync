@@ -135,13 +135,25 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 		return worker.fail(ctx, issue.Number, "清理旧决策文件失败。", err, logger)
 	}
 
-	taskPrompt := prompt.Build(prompt.Options{
-		IssueNumber: issue.Number,
-		Current:     meta.Current,
-		Latest:      meta.Latest,
-		Commit:      meta.Commit,
-		Answers:     answer,
-	})
+	var taskPrompt string
+	if resume {
+		taskPrompt = prompt.Continue(prompt.ContinueOptions{
+			Options: prompt.Options{
+				IssueNumber: issue.Number,
+				Current:     meta.Current,
+				Latest:      meta.Latest,
+				Commit:      meta.Commit,
+			},
+			Answers: answer,
+		})
+	} else {
+		taskPrompt = prompt.Initial(prompt.Options{
+			IssueNumber: issue.Number,
+			Current:     meta.Current,
+			Latest:      meta.Latest,
+			Commit:      meta.Commit,
+		})
+	}
 	session := ""
 	if resume {
 		session = meta.Session
@@ -188,6 +200,26 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 	diffOK, diffOutput := worker.Workspace.DiffCheck(ctx)
 	if !diffOK {
 		return worker.fail(ctx, issue.Number, "工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
+	}
+
+	if meta.Session != "" {
+		logPrompt := prompt.TaskLog(prompt.TaskLogOptions{
+			IssueNumber: issue.Number,
+			Current:     meta.Current,
+			Latest:      meta.Latest,
+			Commit:      meta.Commit,
+		})
+		logResult, logErr := worker.DSH(ctx, worker.Config, logPrompt, meta.Session)
+		if logErr != nil {
+			logger.Printf("task log skipped for issue #%d: %v", issue.Number, logErr)
+		} else {
+			if logResult.Stdout != "" {
+				logger.Printf("task log stdout tail:\n%s", execx.Tail(logResult.Stdout, 40))
+			}
+			if logResult.ExitCode != 0 {
+				logger.Printf("task log DSH exited with code %d", logResult.ExitCode)
+			}
+		}
 	}
 
 	if err := worker.promoteTaskLog(issue.Number, logger); err != nil {
@@ -323,7 +355,7 @@ func (worker *Worker) printDryRun(ctx context.Context) error {
 		}
 		fmt.Printf("issue #%d: %s -> %s (%s)\n", issue.Number, meta.Current, meta.Latest, meta.Commit)
 		fmt.Printf("branch: %s%s\n\n", worker.Config.BranchPrefix, version.Normalize(meta.Latest))
-		fmt.Println(prompt.Build(prompt.Options{IssueNumber: issue.Number, Current: meta.Current, Latest: meta.Latest, Commit: meta.Commit}))
+		fmt.Println(prompt.Initial(prompt.Options{IssueNumber: issue.Number, Current: meta.Current, Latest: meta.Latest, Commit: meta.Commit}))
 	}
 	return nil
 }
