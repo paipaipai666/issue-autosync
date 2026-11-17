@@ -10,16 +10,17 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/gh"
 )
 
-func TestPromoteTaskLog(t *testing.T) {
+func TestSaveTaskLog(t *testing.T) {
 	workspace := t.TempDir()
-	worker := &Worker{Config: config.Config{Workspace: workspace}}
+	logDir := t.TempDir()
+	worker := &Worker{Config: config.Config{Workspace: workspace, LogDir: logDir}}
 	if err := os.WriteFile(filepath.Join(workspace, ".dsh-task-log.md"), []byte("# Task log\n\nNothing notable.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := worker.promoteTaskLog(7, nil); err != nil {
+	if err := worker.saveTaskLog(7, nil); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(filepath.Join(workspace, "docs", "fork", "task-logs"))
+	entries, err := os.ReadDir(filepath.Join(logDir, "task-logs"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,15 +30,19 @@ func TestPromoteTaskLog(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(workspace, ".dsh-task-log.md")); !os.IsNotExist(err) {
 		t.Fatalf("source task log still exists: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(workspace, "docs", "fork", "task-logs")); !os.IsNotExist(err) {
+		t.Fatalf("task log was written into the repository: %v", err)
+	}
 }
 
-func TestPromoteTaskLogSkipsEmpty(t *testing.T) {
+func TestSaveTaskLogSkipsEmpty(t *testing.T) {
 	workspace := t.TempDir()
-	worker := &Worker{Config: config.Config{Workspace: workspace}}
+	logDir := t.TempDir()
+	worker := &Worker{Config: config.Config{Workspace: workspace, LogDir: logDir}}
 	if err := os.WriteFile(filepath.Join(workspace, ".dsh-task-log.md"), []byte(" \n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := worker.promoteTaskLog(8, nil); err != nil {
+	if err := worker.saveTaskLog(8, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, ".dsh-task-log.md")); !os.IsNotExist(err) {

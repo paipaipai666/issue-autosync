@@ -226,8 +226,8 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 		}
 	}
 
-	if err := worker.promoteTaskLog(issue.Number, logger); err != nil {
-		return worker.fail(ctx, issue.Number, "整理任务日志失败。", err, logger)
+	if err := worker.saveTaskLog(issue.Number, logger); err != nil {
+		return worker.fail(ctx, issue.Number, "保存任务日志失败。", err, logger)
 	}
 
 	changed, err := worker.Workspace.CommitAll(ctx, fmt.Sprintf("chore: apply automated changes for issue #%d", issue.Number))
@@ -270,7 +270,7 @@ func (worker *Worker) claim(ctx context.Context, number int, logger *logging.Log
 	return true, nil
 }
 
-func (worker *Worker) promoteTaskLog(issueNumber int, logger *logging.Logger) error {
+func (worker *Worker) saveTaskLog(issueNumber int, logger *logging.Logger) error {
 	source := filepath.Join(worker.Config.Workspace, ".dsh-task-log.md")
 	data, err := os.ReadFile(source)
 	if errors.Is(err, os.ErrNotExist) {
@@ -282,8 +282,11 @@ func (worker *Worker) promoteTaskLog(issueNumber int, logger *logging.Logger) er
 	if strings.TrimSpace(string(data)) == "" {
 		return os.Remove(source)
 	}
-	dir := filepath.Join(worker.Config.Workspace, "docs", "fork", "task-logs")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if worker.Config.LogDir == "" {
+		return errors.New("AUTOSYNC_LOG_DIR is empty")
+	}
+	dir := filepath.Join(worker.Config.LogDir, "task-logs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	base := fmt.Sprintf("%s-issue-%d", time.Now().Format("2006-01-02"), issueNumber)
@@ -294,7 +297,10 @@ func (worker *Worker) promoteTaskLog(issueNumber int, logger *logging.Logger) er
 		}
 		destination := filepath.Join(dir, name)
 		if _, statErr := os.Stat(destination); errors.Is(statErr, os.ErrNotExist) {
-			if err := os.Rename(source, destination); err != nil {
+			if err := os.WriteFile(destination, data, 0o600); err != nil {
+				return err
+			}
+			if err := os.Remove(source); err != nil {
 				return err
 			}
 			if logger != nil {

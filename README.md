@@ -73,7 +73,7 @@ When the agent emits a session event, the worker stores the session ID in the hi
 
 A separate agent task-log pass is run after the implementation completes and asks the agent to write `.dsh-task-log.md` when the run produced something worth recording for maintainers. The log records the environment (ISO time, OS, the agent version, and the project version changed by the task when relevant) and any obstacles, better approaches found later, skill or plugin failures, and harness problems. If there is nothing worth recording, the agent skips the file.
 
-The worker moves a non-empty log into `docs/fork/task-logs/` as `<date>-issue-<number>.md` before committing. The log therefore lands with the task PR when it is merged.
+The worker writes a non-empty log to `AUTOSYNC_LOG_DIR/task-logs/` as `<date>-issue-<number>.md` with mode `0600` and removes the workspace copy. Task logs stay on the worker host and are never committed to the repository or uploaded to GitHub.
 
 ## Requirements
 
