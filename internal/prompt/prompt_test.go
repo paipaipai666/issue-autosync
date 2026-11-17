@@ -34,6 +34,21 @@ func TestContinueIncludesAnswer(t *testing.T) {
 	}
 }
 
+func TestReviewIsSeparate(t *testing.T) {
+	got := Review(ReviewOptions{
+		Options:    Options{IssueNumber: 9, Current: "0.15.42", Latest: "0.15.43", Commit: "abc123"},
+		BaseBranch: "fork/main",
+	})
+	for _, fragment := range []string{"independent reviewer", "origin/fork/main", "stale documentation", "Do not modify `.dsh-task-log.md`"} {
+		if !strings.Contains(got, fragment) {
+			t.Fatalf("review prompt missing %q:\n%s", fragment, got)
+		}
+	}
+	if strings.Contains(got, "Procedure:") {
+		t.Fatalf("review prompt unexpectedly contains the implementation procedure:\n%s", got)
+	}
+}
+
 func TestTaskLogIsSeparate(t *testing.T) {
 	got := TaskLog(TaskLogOptions{IssueNumber: 3, Current: "1.0.0", Latest: "1.0.1"})
 	for _, fragment := range []string{"maintainer task log", ".dsh-task-log.md", "## Environment", "## Obstacles", "## Better approaches", "## Harness"} {

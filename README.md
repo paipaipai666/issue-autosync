@@ -75,6 +75,10 @@ A separate agent task-log pass is run after the implementation completes and ask
 
 The worker writes a non-empty log to `AUTOSYNC_LOG_DIR/task-logs/` as `<date>-issue-<number>.md` with mode `0600` and removes the workspace copy. Task logs stay on the worker host and are never committed to the repository or uploaded to GitHub.
 
+## Review pass
+
+After the implementation agent finishes, the worker runs a separate review agent over the uncommitted working tree. The reviewer compares the changes against `origin/<base>`, checks generated output, tests, and user-facing documentation for stale version references, then fixes concrete problems in place. The worker commits the review fixes together with the implementation. The review pass cannot commit, push, or change the task goal.
+
 ## Requirements
 
 - Go 1.25 or newer to build.

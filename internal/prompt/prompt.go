@@ -25,6 +25,11 @@ type TaskLogOptions struct {
 	Agent       string
 }
 
+type ReviewOptions struct {
+	Options
+	BaseBranch string
+}
+
 func Initial(options Options) string {
 	lines := issueLines(options)
 	lines = append(lines,
@@ -66,6 +71,28 @@ func Continue(options ContinueOptions) string {
 		"- docs/glossary.md",
 		"- docs/decisions/AGENTS.md",
 		"- port/AGENTS.md",
+	)
+	lines = append(lines, workingRules()...)
+	return strings.Join(lines, "\n")
+}
+
+func Review(options ReviewOptions) string {
+	base := options.BaseBranch
+	if base == "" {
+		base = "fork/main"
+	}
+	lines := issueLines(options.Options)
+	lines[0] = "You are the independent reviewer for an automated GitHub issue task in this repository."
+	lines = append(lines,
+		"",
+		fmt.Sprintf("The implementation is complete and uncommitted. Review the working tree against `origin/%s` before the worker commits it.", base),
+		fmt.Sprintf("Start with `git status --short` and `git diff --stat origin/%s`.", base),
+		"Review the changed files as a skeptical maintainer. Look for real defects, missing tests, generated-file drift, and stale documentation or version references that the implementation forgot.",
+		"Check the user-facing surfaces specifically: README badges and compatibility tables, CHANGELOG, package.json, docs/fork status and audit counts, and both language versions of user-facing docs.",
+		"Also check deleted files, import paths, and internal consistency across the generated pstack tree and the port layer.",
+		"Fix concrete problems directly in the working tree. Do not expand the task goal.",
+		"If you find nothing worth fixing, do not make unrelated edits.",
+		"Do not modify `.dsh-task-log.md`, commit, push, force-push, merge, or change the base branch. The worker handles Git and task logging.",
 	)
 	lines = append(lines, workingRules()...)
 	return strings.Join(lines, "\n")

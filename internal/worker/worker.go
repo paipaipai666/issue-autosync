@@ -207,6 +207,45 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 		return worker.fail(ctx, issue.Number, "工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
 	}
 
+	reviewPrompt := prompt.Review(prompt.ReviewOptions{
+		Options: prompt.Options{
+			IssueNumber: issue.Number,
+			Current:     meta.Current,
+			Latest:      meta.Latest,
+			Commit:      meta.Commit,
+		},
+		BaseBranch: worker.Config.BaseBranch,
+	})
+	logger.Printf("running review for issue #%d", issue.Number)
+	reviewResult, reviewErr := worker.Agent.Run(ctx, reviewPrompt, "")
+	if reviewResult.Stdout != "" {
+		logger.Printf("review stdout tail:\n%s", execx.Tail(reviewResult.Stdout, 120))
+	}
+	if reviewResult.Stderr != "" {
+		logger.Printf("review stderr tail:\n%s", execx.Tail(reviewResult.Stderr, 120))
+	}
+	if reviewErr != nil {
+		return worker.fail(ctx, issue.Number, "代码审查执行失败。", reviewErr, logger)
+	}
+	if decision, ok, decisionErr := readDecision(worker.Workspace.DecisionPath()); decisionErr != nil {
+		return worker.fail(ctx, issue.Number, "决策文件无法解析。", decisionErr, logger)
+	} else if ok {
+		body, renderErr := metadata.RenderDecisionComment(decision)
+		if renderErr != nil {
+			return worker.fail(ctx, issue.Number, "决策文件格式不正确。", renderErr, logger)
+		}
+		worker.comment(ctx, issue.Number, body+"\n\n<!-- dsh-decision -->", logger)
+		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.NeedsHuman}, []string{worker.Config.Labels.Running}, logger)
+		return nil
+	}
+	if reviewResult.ExitCode != 0 {
+		return worker.fail(ctx, issue.Number, "代码审查没有成功完成。", fmt.Errorf("exit code %d", reviewResult.ExitCode), logger)
+	}
+	diffOK, diffOutput = worker.Workspace.DiffCheck(ctx)
+	if !diffOK {
+		return worker.fail(ctx, issue.Number, "代码审查后工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
+	}
+
 	logPrompt := prompt.TaskLog(prompt.TaskLogOptions{
 		IssueNumber: issue.Number,
 		Current:     meta.Current,
