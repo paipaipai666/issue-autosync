@@ -1,0 +1,22 @@
+[Unit]
+Description=GitHub issue automation webhook & reconciliation daemon
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=issue-sync
+Group=issue-sync
+WorkingDirectory=/srv/issue-autosync
+EnvironmentFile=-/etc/issue-autosync.env
+ExecStart=/usr/local/bin/issue-autosync serve
+Restart=on-failure
+RestartSec=5s
+Nice=10
+TimeoutStopSec=45s
+NoNewPrivileges=true
+PrivateTmp=true
+LogsDirectory=issue-autosync
+
+[Install]
+WantedBy=multi-user.target

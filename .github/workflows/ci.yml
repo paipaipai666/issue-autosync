@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install bubblewrap for Linux sandbox tests
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l cmd internal)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test with race detector
+        run: go test -race -v -count=1 ./...
+
+      - name: Build binary
+        run: CGO_ENABLED=0 go build -trimpath -o bin/issue-autosync ./cmd/issue-autosync
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -v -count=1 ./...
+
+      - name: Build Windows binary
+        run: go build -trimpath -o bin/issue-autosync.exe ./cmd/issue-autosync
+
+      - name: Verify Linux cross-compile
+        shell: pwsh
+        run: |
+          $env:GOOS = 'linux'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -o bin/issue-autosync-linux-amd64 ./cmd/issue-autosync

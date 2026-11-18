@@ -3,31 +3,59 @@ package dsh
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/paipaipai666/issue-autosync/internal/config"
 	"github.com/paipaipai666/issue-autosync/internal/execx"
+	"github.com/paipaipai666/issue-autosync/internal/sandbox"
 )
 
+// Runner executes tasks via the headless dsh CLI.
 type Runner struct {
 	cfg config.Config
 }
 
+// New creates a dsh Runner.
 func New(cfg config.Config) *Runner {
 	return &Runner{cfg: cfg}
 }
 
+// Name returns the adapter name.
 func (runner *Runner) Name() string {
 	return "dsh"
 }
 
-func (runner *Runner) Run(ctx context.Context, taskPrompt, session string) (execx.Result, error) {
+// Run executes taskPrompt inside options.Dir using a sanitized environment.
+func (runner *Runner) Run(ctx context.Context, taskPrompt, session string, options execx.Options) (execx.Result, error) {
+	if options.Dir == "" {
+		options.Dir = runner.cfg.Workspace
+	}
+	if options.Timeout <= 0 {
+		if runner.cfg.ImplTimeout > 0 {
+			options.Timeout = runner.cfg.ImplTimeout
+		} else {
+			options.Timeout = runner.cfg.DSHTimeout
+		}
+	}
+	if options.Env == nil {
+		emptyGH := filepath.Join(os.TempDir(), "issue-autosync-empty-gh")
+		_ = os.MkdirAll(emptyGH, 0o700)
+		options.Env = config.SanitizeAgentEnv(os.Environ(), emptyGH, runner.cfg.EnvStrip)
+	}
+	cmdName, cmdArgs, err := sandbox.Wrap(runner.cfg, options.Dir, runner.cfg.DSHCommand, runner.args(taskPrompt, session))
+	if err != nil {
+		return execx.Result{}, err
+	}
+	return execx.Run(ctx, cmdName, cmdArgs, options)
+}
+
+func (runner *Runner) args(taskPrompt, session string) []string {
 	args := []string{
 		"--profile", runner.cfg.DSHProfile,
 		"--permission-mode", "workspace-write",
 		"--approval-policy", "never",
-		"--add-dir", filepath.Join(runner.cfg.Workspace, ".git"),
 		"--json",
 	}
 	if session != "" {
@@ -35,9 +63,10 @@ func (runner *Runner) Run(ctx context.Context, taskPrompt, session string) (exec
 	}
 	args = append(args, runner.cfg.DSHArgs...)
 	args = append(args, taskPrompt)
-	return execx.Run(ctx, runner.cfg.DSHCommand, args, execx.Options{Dir: runner.cfg.Workspace, Timeout: runner.cfg.DSHTimeout})
+	return args
 }
 
+// SessionID extracts the emitted DSH session ID from JSONL stdout.
 func (runner *Runner) SessionID(output string) string {
 	for _, line := range strings.Split(output, "\n") {
 		var event struct {

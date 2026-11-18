@@ -25,6 +25,16 @@ func TestNewSelectsRunner(t *testing.T) {
 	}
 }
 
+func TestNewForAgentOverridesDefault(t *testing.T) {
+	runner, err := NewForAgent(config.Config{Agent: "dsh"}, "pi")
+	if err != nil {
+		t.Fatalf("NewForAgent() error = %v", err)
+	}
+	if runner.Name() != "pi" {
+		t.Fatalf("Name() = %q, want pi", runner.Name())
+	}
+}
+
 func TestNewRejectsUnknownAgent(t *testing.T) {
 	if _, err := New(config.Config{Agent: "other"}); err == nil {
 		t.Fatal("New() accepted an unknown agent")

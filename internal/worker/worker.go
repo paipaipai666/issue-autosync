@@ -10,307 +10,1030 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/paipaipai666/issue-autosync/internal/agent"
 	"github.com/paipaipai666/issue-autosync/internal/config"
 	"github.com/paipaipai666/issue-autosync/internal/execx"
 	"github.com/paipaipai666/issue-autosync/internal/gh"
+	"github.com/paipaipai666/issue-autosync/internal/lock"
 	"github.com/paipaipai666/issue-autosync/internal/logging"
 	"github.com/paipaipai666/issue-autosync/internal/metadata"
+	"github.com/paipaipai666/issue-autosync/internal/notify"
 	"github.com/paipaipai666/issue-autosync/internal/prompt"
+	"github.com/paipaipai666/issue-autosync/internal/sandbox"
 	"github.com/paipaipai666/issue-autosync/internal/version"
 	"github.com/paipaipai666/issue-autosync/internal/workspace"
 )
 
-type Worker struct {
-	Config    config.Config
-	GH        *gh.Client
-	Workspace *workspace.Manager
-	Agent     agent.Runner
+// RepoGitHub abstracts repository-scoped GitHub operations for testability.
+type RepoGitHub interface {
+	ListIssues(ctx context.Context, label string) ([]gh.Issue, error)
+	ViewIssue(ctx context.Context, number int) (gh.Issue, error)
+	IssueAuthorAssociation(ctx context.Context, number int) (string, error)
+	Comments(ctx context.Context, number int) ([]gh.Comment, error)
+	EditLabels(ctx context.Context, number int, add, remove []string) error
+	EditIssueBody(ctx context.Context, number int, body string) error
+	Comment(ctx context.Context, number int, body string) error
+	CreateCommentWithID(ctx context.Context, number int, body string) (int64, error)
+	UpdateComment(ctx context.Context, commentID int64, body string) error
+	FindDraftPR(ctx context.Context, head string) (*gh.PullRequest, error)
+	CreateDraftPR(ctx context.Context, base, head, title, body string) (gh.PullRequest, error)
+	ListOpenPRs(ctx context.Context) ([]gh.PullRequest, error)
+	ViewPR(ctx context.Context, number int) (gh.PullRequest, error)
+	PRReviews(ctx context.Context, number int) ([]gh.PRReview, error)
+	PRReviewComments(ctx context.Context, number int) ([]gh.PRReviewComment, error)
 }
 
+// WorkspaceController abstracts isolated git worktree operations for testability.
+type WorkspaceController interface {
+	PrepareWorktree(ctx context.Context, target config.RepoTarget, issueNumber int, branch, upstreamSubmodule, upstreamCommit string) (string, error)
+	PreparePRWorktree(ctx context.Context, target config.RepoTarget, prNumber int, branch string) (string, error)
+	ResumeWorktree(ctx context.Context, target config.RepoTarget, issueNumber int, branch string) (string, error)
+	CleanupWorktree(ctx context.Context, target config.RepoTarget, issueNumber int) error
+	CleanupPRWorktree(ctx context.Context, target config.RepoTarget, prNumber int) error
+	DiffCheckIn(ctx context.Context, worktreeDir string) (bool, string)
+	DiffStatIn(ctx context.Context, worktreeDir, baseBranch string) string
+	UpstreamSummaryIn(ctx context.Context, worktreeDir, upstreamSubmodule, baseBranch string) string
+	ValidateAndCommitIn(ctx context.Context, worktreeDir, message string, controlFiles, forbiddenPaths []string, maxFileSize int64) (bool, error)
+	PushBranchIn(ctx context.Context, worktreeDir, branch string) error
+}
+
+// Worker orchestrates automated GitHub issue processing across repositories and profiles.
+type Worker struct {
+	Config       config.Config
+	GH           RepoGitHub
+	GHForRepo    func(repo string) RepoGitHub
+	Workspace    WorkspaceController
+	Agent        agent.Runner
+	AgentForName func(name string) (agent.Runner, error)
+	VerifyRunner func(ctx context.Context, script string, options execx.Options) (execx.Result, error)
+	Notifier     notify.Sender
+	Now          func() time.Time
+}
+
+// New constructs a Worker wired to real gh, git worktree, and agent runners.
 func New(cfg config.Config) (*Worker, error) {
 	runner, err := agent.New(cfg)
 	if err != nil {
 		return nil, err
 	}
 	logger := log.Default()
+	baseGH := gh.New(cfg.Repo, cfg.GHCommand, cfg.DryRun, logger)
+	var notifier notify.Sender
+	if !cfg.DryRun {
+		notifier = notify.New(cfg.Notify, logger)
+	}
 	return &Worker{
-		Config:    cfg,
-		GH:        gh.New(cfg.Repo, cfg.GHCommand, cfg.DryRun, logger),
+		Config: cfg,
+		GH:     baseGH,
+		GHForRepo: func(repo string) RepoGitHub {
+			return baseGH.ForRepo(repo)
+		},
 		Workspace: workspace.New(cfg, logger),
 		Agent:     runner,
+		AgentForName: func(name string) (agent.Runner, error) {
+			return agent.NewForAgent(cfg, name)
+		},
+		Notifier: notifier,
+		Now:      time.Now,
 	}, nil
 }
 
+// AcquireHostLock acquires the exclusive host-level lock preventing overlapping worker processes.
+func (worker *Worker) AcquireHostLock() (*lock.Guard, bool, error) {
+	return worker.acquireRunLock()
+}
+
+// Run executes one poll sweep across all configured repositories and routes.
 func (worker *Worker) Run(ctx context.Context) error {
 	if worker.Config.DryRun {
 		return worker.printDryRun(ctx)
 	}
 
-	pending, err := worker.GH.ListIssues(ctx, worker.Config.Labels.Pending)
+	guard, acquired, err := worker.AcquireHostLock()
 	if err != nil {
-		return fmt.Errorf("list pending issues: %w", err)
+		return err
 	}
-	sort.Slice(pending, func(left, right int) bool {
-		return pending[left].Number < pending[right].Number
-	})
-	for _, issue := range pending {
-		if err := worker.ProcessIssue(ctx, issue, false, ""); err != nil {
+	if !acquired {
+		log.Printf("another issue-autosync instance is already running; skipping")
+		return nil
+	}
+	defer func() { _ = guard.Release() }()
+
+	return worker.RunSweepUnlocked(ctx)
+}
+
+// RunSweepUnlocked runs one poll sweep assuming the caller already holds the host lock.
+func (worker *Worker) RunSweepUnlocked(ctx context.Context) error {
+	if _, cleanErr := logging.CleanupOldLogs(worker.Config.LogDir, worker.Config.LogRetentionDays, worker.now()); cleanErr != nil {
+		log.Printf("warning: cleanup old logs: %v", cleanErr)
+	}
+
+	repos := worker.Config.EffectiveRepos()
+	if len(repos) == 0 {
+		return errors.New("no repositories configured")
+	}
+
+	var tasks []func() error
+	limitReached := func() bool {
+		return worker.Config.MaxIssuesPerRun > 0 && len(tasks) >= worker.Config.MaxIssuesPerRun
+	}
+
+	for _, target := range repos {
+		if err := worker.recoverStaleRunning(ctx, target); err != nil {
 			return err
+		}
+
+		ghClient := worker.ghClient(target.Repo)
+		for _, route := range target.Routes {
+			if limitReached() {
+				break
+			}
+			pending, err := ghClient.ListIssues(ctx, route.Label)
+			if err != nil {
+				return fmt.Errorf("list pending issues for %s (%s): %w", target.Repo, route.Label, err)
+			}
+			sortIssuesByNumber(pending)
+			for _, issue := range pending {
+				if hasAnyWorkflowLabel(issue, target.Labels) {
+					continue
+				}
+				if limitReached() {
+					break
+				}
+				t := target
+				r := route
+				iss := issue
+				tasks = append(tasks, func() error {
+					return worker.ProcessTargetIssue(ctx, t, r.Label, r.Profile, iss, false, "")
+				})
+			}
+		}
+
+		if !limitReached() {
+			paused, err := ghClient.ListIssues(ctx, target.Labels.NeedsHuman)
+			if err != nil {
+				return fmt.Errorf("list paused issues for %s: %w", target.Repo, err)
+			}
+			sortIssuesByNumber(paused)
+			for _, issue := range paused {
+				if gh.HasLabel(issue, target.Labels.Running) || gh.HasLabel(issue, target.Labels.Done) || gh.HasLabel(issue, target.Labels.Failed) {
+					continue
+				}
+				comments, err := ghClient.Comments(ctx, issue.Number)
+				if err != nil {
+					return fmt.Errorf("read %s issue #%d comments: %w", target.Repo, issue.Number, err)
+				}
+				answer, ok := FindDecisionReply(comments)
+				if !ok {
+					continue
+				}
+				if limitReached() {
+					break
+				}
+				t := target
+				iss := issue
+				ans := answer
+				prof := worker.resolvePausedProfile(t, iss)
+				tasks = append(tasks, func() error {
+					return worker.ProcessTargetIssue(ctx, t, "", prof, iss, true, ans)
+				})
+			}
+		}
+
+		if !limitReached() {
+			openPRs, prErr := ghClient.ListOpenPRs(ctx)
+			if prErr != nil {
+				log.Printf("warning: list open PRs for %s: %v", target.Repo, prErr)
+			} else {
+				sort.Slice(openPRs, func(i, j int) bool { return openPRs[i].Number < openPRs[j].Number })
+				for _, pr := range openPRs {
+					if limitReached() {
+						break
+					}
+					if pr.IsCrossRepository {
+						continue
+					}
+					_, prof, _, ok := worker.resolvePRProfile(target, pr)
+					if !ok || !prof.ShouldAllowPRFeedback() {
+						continue
+					}
+					_, hasFeedback, fbErr := worker.fetchUnhandledPRFeedback(ctx, ghClient, pr)
+					if fbErr != nil {
+						log.Printf("warning: check PR #%d feedback for %s: %v", pr.Number, target.Repo, fbErr)
+						continue
+					}
+					if !hasFeedback {
+						continue
+					}
+					t := target
+					p := pr
+					tasks = append(tasks, func() error {
+						return worker.ProcessTargetPRFeedback(ctx, t, p)
+					})
+				}
+			}
 		}
 	}
 
-	paused, err := worker.GH.ListIssues(ctx, worker.Config.Labels.NeedsHuman)
-	if err != nil {
-		return fmt.Errorf("list paused issues: %w", err)
+	return worker.runConcurrentTasks(ctx, tasks)
+}
+
+func (worker *Worker) runConcurrentTasks(ctx context.Context, tasks []func() error) error {
+	if len(tasks) == 0 {
+		return nil
 	}
-	sort.Slice(paused, func(left, right int) bool {
-		return paused[left].Number < paused[right].Number
-	})
-	for _, issue := range paused {
-		comments, err := worker.GH.Comments(ctx, issue.Number)
+	concurrency := worker.Config.EffectiveMaxConcurrency()
+	if concurrency == 1 || len(tasks) == 1 {
+		for _, fn := range tasks {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := fn(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	sem := make(chan struct{}, concurrency)
+	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	var firstErr error
+
+	for _, fn := range tasks {
+		if ctx.Err() != nil {
+			break
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		task := fn
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := task(); err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return ctx.Err()
+}
+
+// DispatchWebhookIssueUnlocked processes a webhook-triggered issue assuming the caller already holds the host lock.
+// Unlike RunSingleIssue, unlabeled or closed issues are silently ignored.
+func (worker *Worker) DispatchWebhookIssueUnlocked(ctx context.Context, repoName string, issueNumber int) error {
+	if issueNumber <= 0 {
+		return nil
+	}
+	target, err := worker.findRepoTarget(repoName)
+	if err != nil {
+		return err
+	}
+	ghClient := worker.ghClient(target.Repo)
+	issue, err := ghClient.ViewIssue(ctx, issueNumber)
+	if err != nil {
+		return fmt.Errorf("view %s issue #%d: %w", target.Repo, issueNumber, err)
+	}
+	if !strings.EqualFold(strings.TrimSpace(issue.State), "open") {
+		return nil
+	}
+	if gh.HasLabel(issue, target.Labels.Running) || gh.HasLabel(issue, target.Labels.Done) || gh.HasLabel(issue, target.Labels.Failed) {
+		return nil
+	}
+	if gh.HasLabel(issue, target.Labels.NeedsHuman) {
+		comments, err := ghClient.Comments(ctx, issue.Number)
 		if err != nil {
-			return fmt.Errorf("read issue %d comments: %w", issue.Number, err)
+			return fmt.Errorf("read %s issue #%d comments: %w", target.Repo, issue.Number, err)
 		}
-		answer, ok := FindDecisionReply(comments)
+		reply, ok := FindDecisionReply(comments)
 		if !ok {
-			continue
+			return nil
 		}
-		if err := worker.ProcessIssue(ctx, issue, true, answer); err != nil {
-			return err
-		}
+		profileName := worker.resolvePausedProfile(target, issue)
+		return worker.ProcessTargetIssue(ctx, target, "", profileName, issue, true, reply)
 	}
 
+	for _, route := range target.Routes {
+		if gh.HasLabel(issue, route.Label) {
+			return worker.ProcessTargetIssue(ctx, target, route.Label, route.Profile, issue, false, "")
+		}
+	}
 	return nil
 }
 
+// RunSingleIssue processes a single specified repository issue (used by CLI --issue and future webhook dispatch).
+func (worker *Worker) RunSingleIssue(ctx context.Context, repoName string, issueNumber int) error {
+	if issueNumber <= 0 {
+		return fmt.Errorf("issue number must be positive, got %d", issueNumber)
+	}
+	target, err := worker.findRepoTarget(repoName)
+	if err != nil {
+		return err
+	}
+	ghClient := worker.ghClient(target.Repo)
+	issue, err := ghClient.ViewIssue(ctx, issueNumber)
+	if err != nil {
+		return fmt.Errorf("view %s issue #%d: %w", target.Repo, issueNumber, err)
+	}
+
+	resume := false
+	answer := ""
+	pendingLabel := ""
+	profileName := target.Routes[0].Profile
+
+	if gh.HasLabel(issue, target.Labels.NeedsHuman) {
+		comments, err := ghClient.Comments(ctx, issue.Number)
+		if err != nil {
+			return fmt.Errorf("read %s issue #%d comments: %w", target.Repo, issue.Number, err)
+		}
+		reply, ok := FindDecisionReply(comments)
+		if !ok {
+			log.Printf("%s issue #%d is waiting for maintainer reply", target.Repo, issue.Number)
+			return nil
+		}
+		resume = true
+		answer = reply
+		profileName = worker.resolvePausedProfile(target, issue)
+	} else {
+		for _, route := range target.Routes {
+			if gh.HasLabel(issue, route.Label) {
+				pendingLabel = route.Label
+				profileName = route.Profile
+				break
+			}
+		}
+	}
+
+	if worker.Config.DryRun {
+		return worker.printIssueDryRun(target, profileName, issue)
+	}
+
+	guard, acquired, err := worker.acquireRunLock()
+	if err != nil {
+		return err
+	}
+	if !acquired {
+		log.Printf("another issue-autosync instance is already running; skipping")
+		return nil
+	}
+	defer func() { _ = guard.Release() }()
+
+	return worker.ProcessTargetIssue(ctx, target, pendingLabel, profileName, issue, resume, answer)
+}
+
+// ProcessIssue executes a single issue on the first configured repository (kept for legacy callers).
 func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume bool, answer string) error {
-	logger, err := logging.New(worker.Config.LogDir, issue.Number)
+	repos := worker.Config.EffectiveRepos()
+	if len(repos) == 0 {
+		return errors.New("no repositories configured")
+	}
+	target := repos[0]
+	pendingLabel := target.Labels.Pending
+	profileName := target.Routes[0].Profile
+	if resume {
+		pendingLabel = ""
+		profileName = worker.resolvePausedProfile(target, issue)
+	}
+	return worker.ProcessTargetIssue(ctx, target, pendingLabel, profileName, issue, resume, answer)
+}
+
+// ProcessTargetIssue executes the full lifecycle for one issue against a target repository and profile.
+func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.RepoTarget, pendingLabel, profileName string, issue gh.Issue, resume bool, answer string) error {
+	logger, err := logging.NewForRepo(worker.logDir(), target.Repo, issue.Number)
 	if err != nil {
 		return err
 	}
 	defer logger.Close()
 
-	meta, err := metadata.ParseIssueMetadata(issue.Body)
+	ghClient := worker.ghClient(target.Repo)
+	profile, err := worker.Config.ResolveProfile(profileName)
 	if err != nil {
-		worker.comment(ctx, issue.Number, fmt.Sprintf("无法读取任务信息，任务失败。\n\n`%s`", err.Error()), logger)
-		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Failed}, []string{worker.Config.Labels.Running, worker.Config.Labels.NeedsHuman}, logger)
+		return worker.failTarget(ctx, target, ghClient, issue, pendingLabel, profileName, nil, "任务配置无效。", err, logger)
+	}
+
+	allowed, denyReason, authErr := worker.authorizeIssue(ctx, ghClient, issue, profile)
+	if authErr != nil {
+		return worker.failTarget(ctx, target, ghClient, issue, pendingLabel, profileName, nil, "校验 Issue 作者权限失败。", authErr, logger)
+	}
+	if !allowed {
+		logger.Printf("skipping %s issue #%d: %s", target.Repo, issue.Number, denyReason)
+		worker.comment(ctx, ghClient, issue.Number, fmt.Sprintf("未满足自动化触发权限要求，已跳过处理。\n\n%s", denyReason), logger)
+		remove := []string{target.Labels.Running}
+		if pendingLabel != "" {
+			remove = append(remove, pendingLabel)
+		}
+		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Failed}, remove, logger)
 		return nil
 	}
 
-	comparison, compareErr := version.Compare(meta.Latest, meta.Current)
-	if compareErr != nil {
-		return worker.fail(ctx, issue.Number, "版本号无法比较。", compareErr, logger)
+	meta, branch, doneEarly, err := worker.prepareTaskMetadata(ctx, target, ghClient, profile, profileName, issue, pendingLabel, logger)
+	if err != nil {
+		return err
 	}
-	if comparison <= 0 {
-		worker.comment(ctx, issue.Number, fmt.Sprintf("任务目标版本已经是 %s，无需更新。", meta.Current), logger)
-		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Done}, []string{worker.Config.Labels.Pending, worker.Config.Labels.Running}, logger)
+	if doneEarly {
 		return nil
 	}
 
 	if !resume {
-		claimed, claimErr := worker.claim(ctx, issue.Number, logger)
+		claimed, claimErr := worker.claimTarget(ctx, ghClient, target.Labels, pendingLabel, issue.Number, logger)
 		if claimErr != nil {
 			return claimErr
 		}
 		if !claimed {
-			logger.Printf("issue #%d is already claimed or no longer pending", issue.Number)
+			logger.Printf("%s issue #%d is already claimed or no longer pending", target.Repo, issue.Number)
 			return nil
 		}
 	} else {
-		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Running}, []string{worker.Config.Labels.NeedsHuman}, logger)
+		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Running}, []string{target.Labels.NeedsHuman}, logger)
 	}
 
-	branch := worker.Config.BranchPrefix + version.Normalize(meta.Latest)
+	var progress *progressTracker
+	if worker.Config.ShouldPostProgress() {
+		stageNames := buildProgressStages(profile)
+		progress = newProgressTracker(ghClient, target.Repo, issue.Number, profileName, branch, stageNames, logger, worker.now)
+		progress.Start(ctx)
+	}
+
+	meta.Profile = profileName
+	meta.Branch = branch
+	meta.StartedAt = worker.now().UTC().Format(time.RFC3339)
+	updatedBody := metadata.UpsertIssueMetadata(issue.Body, meta)
+	if err := ghClient.EditIssueBody(ctx, issue.Number, updatedBody); err != nil {
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "保存任务状态失败。", err, logger)
+	}
+	issue.Body = updatedBody
+
+	var wtDir string
 	if resume {
-		logger.Printf("resuming issue #%d on branch %s", issue.Number, branch)
-		if err := worker.Workspace.PrepareResume(ctx, branch); err != nil {
-			return worker.fail(ctx, issue.Number, "恢复工作区失败。", err, logger)
+		logger.Printf("resuming %s issue #%d (%s) on branch %s", target.Repo, issue.Number, profileName, branch)
+		wtDir, err = worker.Workspace.ResumeWorktree(ctx, target, issue.Number, branch)
+		if err != nil {
+			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "恢复工作区失败。", err, logger)
 		}
 	} else {
-		logger.Printf("starting issue #%d on branch %s", issue.Number, branch)
-		if err := worker.Workspace.PrepareNewBranch(ctx, branch, meta.Commit); err != nil {
-			return worker.fail(ctx, issue.Number, "准备工作区失败。", err, logger)
+		logger.Printf("starting %s issue #%d (%s) on branch %s", target.Repo, issue.Number, profileName, branch)
+		wtDir, err = worker.Workspace.PrepareWorktree(ctx, target, issue.Number, branch, profile.UpstreamSubmodule, meta.Commit)
+		if err != nil {
+			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "准备工作区失败。", err, logger)
 		}
 	}
 
-	if err := os.Remove(worker.Workspace.DecisionPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return worker.fail(ctx, issue.Number, "清理旧决策文件失败。", err, logger)
+	if target.AllowInRepoConfig {
+		inRepo, found, cfgErr := config.LoadInRepoConfig(wtDir)
+		if cfgErr != nil {
+			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "仓库内配置文件格式或安全校验失败。", cfgErr, logger)
+		}
+		if found {
+			logger.Printf("applying in-repo config overrides for profile %s", profileName)
+			profile = config.MergeInRepoProfile(profile, inRepo, profileName)
+		}
+	}
+
+	decisionFile := worker.decisionFileName()
+	decisionPath := filepath.Join(wtDir, decisionFile)
+	if err := os.Remove(decisionPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "清理旧决策文件失败。", err, logger)
+	}
+	reportPath := filepath.Join(wtDir, ".dsh-report.md")
+	_ = os.Remove(reportPath)
+
+	agentEnv := worker.prepareAgentEnv()
+	implTimeout, reviewTimeout, taskLogTimeout := worker.resolveTimeouts(profile)
+
+	if err := worker.ensureProfileDeps(ctx, wtDir, profile, agentEnv, implTimeout, logger); err != nil {
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "准备项目依赖失败。", err, logger)
+	}
+	if err := worker.runShellCommands(ctx, wtDir, "setup", profile.SetupCommands, agentEnv, implTimeout, logger); err != nil {
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "执行初始化命令失败。", err, logger)
+	}
+
+	var notes []prompt.MaintainerNote
+	if profile.Mode != config.ProfileModeVersionSync {
+		notes = worker.collectMaintainerNotes(ctx, ghClient, issue.Number, resume, answer, logger)
+	}
+
+	runner, err := worker.agentRunner(profile.Agent)
+	if err != nil {
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "初始化 Agent 失败。", err, logger)
+	}
+
+	promptOpts := prompt.TaskPromptOptions{
+		Mode:               profile.Mode,
+		Repo:               target.Repo,
+		BaseBranch:         target.BaseBranch,
+		IssueNumber:        issue.Number,
+		IssueTitle:         issue.Title,
+		IssueBody:          metadata.StripIssueMetadata(issue.Body),
+		MaintainerNotes:    notes,
+		Current:            meta.Current,
+		Latest:             meta.Latest,
+		Commit:             meta.Commit,
+		UpstreamSubmodule:  profile.UpstreamSubmodule,
+		ReadFiles:          profile.ReadFiles,
+		Instructions:       profile.Instructions,
+		ReviewInstructions: profile.ReviewInstructions,
+		VerifyCommands:     profile.VerifyCommands,
+		DecisionFile:       decisionFile,
+		ReportFile:         ".dsh-report.md",
+		Answers:            answer,
+		Agent:              runner.Name(),
 	}
 
 	var taskPrompt string
 	if resume {
-		taskPrompt = prompt.Continue(prompt.ContinueOptions{
-			Options: prompt.Options{
-				IssueNumber: issue.Number,
-				Current:     meta.Current,
-				Latest:      meta.Latest,
-				Commit:      meta.Commit,
-			},
-			Answers: answer,
-		})
+		taskPrompt = prompt.BuildContinue(promptOpts)
 	} else {
-		taskPrompt = prompt.Initial(prompt.Options{
-			IssueNumber: issue.Number,
-			Current:     meta.Current,
-			Latest:      meta.Latest,
-			Commit:      meta.Commit,
-		})
+		taskPrompt = prompt.BuildInitial(promptOpts)
 	}
 	session := ""
 	if resume {
 		session = meta.Session
 	}
-	logger.Printf("running %s for issue #%d (%s -> %s)", worker.Agent.Name(), issue.Number, meta.Current, meta.Latest)
-	result, agentErr := worker.Agent.Run(ctx, taskPrompt, session)
-	if result.Stdout != "" {
-		logger.Printf("agent stdout tail:\n%s", execx.Tail(result.Stdout, 120))
-	}
-	if result.Stderr != "" {
-		logger.Printf("agent stderr tail:\n%s", execx.Tail(result.Stderr, 120))
-	}
+
+	progress.Advance(ctx, "执行自动化任务")
+	logger.Printf("running %s for %s issue #%d (mode=%s)", runner.Name(), target.Repo, issue.Number, profile.Mode)
+	result, agentErr := runner.Run(ctx, taskPrompt, session, execx.Options{
+		Dir:     wtDir,
+		Env:     agentEnv,
+		Timeout: implTimeout,
+		Stream:  logger.Writer(),
+	})
+	logAgentTails("agent", result, logger)
 	if agentErr != nil {
-		return worker.fail(ctx, issue.Number, "Agent 执行失败。", agentErr, logger)
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "Agent 执行失败。", agentErr, logger)
 	}
-	if detected := worker.Agent.SessionID(result.Stdout); detected != "" && detected != meta.Session {
+	if detected := runner.SessionID(result.Stdout); detected != "" && detected != meta.Session {
 		meta.Session = detected
-		body, err := metadata.ReplaceIssueMetadata(issue.Body, meta)
-		if err != nil {
-			return worker.fail(ctx, issue.Number, "保存会话失败。", err, logger)
+		body := metadata.UpsertIssueMetadata(issue.Body, meta)
+		if err := ghClient.EditIssueBody(ctx, issue.Number, body); err != nil {
+			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "保存会话失败。", err, logger)
 		}
-		if err := worker.GH.EditIssueBody(ctx, issue.Number, body); err != nil {
-			return worker.fail(ctx, issue.Number, "保存会话失败。", err, logger)
-		}
+		issue.Body = body
 		logger.Printf("saved session %s", detected)
 	}
 
-	if decision, ok, decisionErr := readDecision(worker.Workspace.DecisionPath()); decisionErr != nil {
-		return worker.fail(ctx, issue.Number, "决策文件无法解析。", decisionErr, logger)
-	} else if ok {
-		body, renderErr := metadata.RenderDecisionComment(decision)
-		if renderErr != nil {
-			return worker.fail(ctx, issue.Number, "决策文件格式不正确。", renderErr, logger)
-		}
-		worker.comment(ctx, issue.Number, body+"\n\n<!-- dsh-decision -->", logger)
-		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.NeedsHuman}, []string{worker.Config.Labels.Running}, logger)
+	if paused, pauseErr := worker.handleDecisionIfPresent(ctx, target, ghClient, issue, profileName, progress, decisionPath, logger); pauseErr != nil {
+		return pauseErr
+	} else if paused {
 		return nil
 	}
-
 	if result.ExitCode != 0 {
-		return worker.fail(ctx, issue.Number, "Agent 没有成功完成。", fmt.Errorf("exit code %d", result.ExitCode), logger)
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "Agent 没有成功完成。", fmt.Errorf("exit code %d", result.ExitCode), logger)
 	}
 
-	diffOK, diffOutput := worker.Workspace.DiffCheck(ctx)
-	if !diffOK {
-		return worker.fail(ctx, issue.Number, "工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
-	}
-
-	reviewPrompt := prompt.Review(prompt.ReviewOptions{
-		Options: prompt.Options{
-			IssueNumber: issue.Number,
-			Current:     meta.Current,
-			Latest:      meta.Latest,
-			Commit:      meta.Commit,
-		},
-		BaseBranch: worker.Config.BaseBranch,
-	})
-	logger.Printf("running review for issue #%d", issue.Number)
-	reviewResult, reviewErr := worker.Agent.Run(ctx, reviewPrompt, "")
-	if reviewResult.Stdout != "" {
-		logger.Printf("review stdout tail:\n%s", execx.Tail(reviewResult.Stdout, 120))
-	}
-	if reviewResult.Stderr != "" {
-		logger.Printf("review stderr tail:\n%s", execx.Tail(reviewResult.Stderr, 120))
-	}
-	if reviewErr != nil {
-		return worker.fail(ctx, issue.Number, "代码审查执行失败。", reviewErr, logger)
-	}
-	if decision, ok, decisionErr := readDecision(worker.Workspace.DecisionPath()); decisionErr != nil {
-		return worker.fail(ctx, issue.Number, "决策文件无法解析。", decisionErr, logger)
-	} else if ok {
-		body, renderErr := metadata.RenderDecisionComment(decision)
-		if renderErr != nil {
-			return worker.fail(ctx, issue.Number, "决策文件格式不正确。", renderErr, logger)
+	if profile.Mode == config.ProfileModeInvestigate {
+		progress.Advance(ctx, "发布排查结论")
+		reportBytes, readErr := os.ReadFile(reportPath)
+		if readErr != nil || strings.TrimSpace(string(reportBytes)) == "" {
+			if readErr == nil {
+				readErr = errors.New("report file .dsh-report.md is empty")
+			}
+			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "调查任务未生成报告文件 (.dsh-report.md)。", readErr, logger)
 		}
-		worker.comment(ctx, issue.Number, body+"\n\n<!-- dsh-decision -->", logger)
-		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.NeedsHuman}, []string{worker.Config.Labels.Running}, logger)
+		worker.comment(ctx, ghClient, issue.Number, "## 🔍 自动排查结论\n\n"+strings.TrimSpace(string(reportBytes)), logger)
+		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Done}, []string{target.Labels.Running}, logger)
+		progress.Finish(ctx, "done", "已发布排查结论")
+		if cleanupErr := worker.Workspace.CleanupWorktree(ctx, target, issue.Number); cleanupErr != nil {
+			logger.Printf("warning: cleanup worktree for %s issue #%d: %v", target.Repo, issue.Number, cleanupErr)
+		}
+		worker.emitNotification(ctx, notify.Event{
+			Type:        notify.EventDone,
+			Repo:        target.Repo,
+			IssueNumber: issue.Number,
+			IssueTitle:  issue.Title,
+			IssueURL:    issue.URL,
+			Profile:     profileName,
+			Message:     "Investigation report posted.",
+			Timestamp:   worker.now().UTC(),
+		}, logger)
 		return nil
 	}
-	if reviewResult.ExitCode != 0 {
-		return worker.fail(ctx, issue.Number, "代码审查没有成功完成。", fmt.Errorf("exit code %d", reviewResult.ExitCode), logger)
-	}
-	diffOK, diffOutput = worker.Workspace.DiffCheck(ctx)
-	if !diffOK {
-		return worker.fail(ctx, issue.Number, "代码审查后工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
+
+	if diffOK, diffOutput := worker.Workspace.DiffCheckIn(ctx, wtDir); !diffOK {
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
 	}
 
-	logPrompt := prompt.TaskLog(prompt.TaskLogOptions{
-		IssueNumber: issue.Number,
-		Current:     meta.Current,
-		Latest:      meta.Latest,
-		Commit:      meta.Commit,
-		Agent:       worker.Agent.Name(),
-	})
-	logResult, logErr := worker.Agent.Run(ctx, logPrompt, meta.Session)
-	if logErr != nil {
-		logger.Printf("task log skipped for issue #%d: %v", issue.Number, logErr)
-	} else {
-		if logResult.Stdout != "" {
-			logger.Printf("task log stdout tail:\n%s", execx.Tail(logResult.Stdout, 40))
+	if profile.ShouldRunReview() {
+		progress.Advance(ctx, "独立代码审查")
+		reviewPrompt := prompt.BuildReview(promptOpts)
+		logger.Printf("running review for %s issue #%d", target.Repo, issue.Number)
+		reviewResult, reviewErr := runner.Run(ctx, reviewPrompt, "", execx.Options{
+			Dir:     wtDir,
+			Env:     agentEnv,
+			Timeout: reviewTimeout,
+			Stream:  logger.Writer(),
+		})
+		logAgentTails("review", reviewResult, logger)
+		if reviewErr != nil {
+			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "代码审查执行失败。", reviewErr, logger)
 		}
-		if logResult.ExitCode != 0 {
-			logger.Printf("task log agent exited with code %d", logResult.ExitCode)
+		if paused, pauseErr := worker.handleDecisionIfPresent(ctx, target, ghClient, issue, profileName, progress, decisionPath, logger); pauseErr != nil {
+			return pauseErr
+		} else if paused {
+			return nil
+		}
+		if reviewResult.ExitCode != 0 {
+			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "代码审查没有成功完成。", fmt.Errorf("exit code %d", reviewResult.ExitCode), logger)
+		}
+		if diffOK, diffOutput := worker.Workspace.DiffCheckIn(ctx, wtDir); !diffOK {
+			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "代码审查后工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
 		}
 	}
 
-	if err := worker.saveTaskLog(issue.Number, logger); err != nil {
-		return worker.fail(ctx, issue.Number, "保存任务日志失败。", err, logger)
+	if len(profile.VerifyCommands) > 0 {
+		progress.Advance(ctx, "确定性验证门禁")
+		for attempt := 0; ; attempt++ {
+			verifyErr := worker.runShellCommands(ctx, wtDir, "verify", profile.VerifyCommands, agentEnv, reviewTimeout, logger)
+			if verifyErr == nil {
+				break
+			}
+			if attempt >= worker.Config.VerifyMaxRetries {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "本地验证门禁未通过。", verifyErr, logger)
+			}
+			logger.Printf("verification failed for %s issue #%d (attempt %d/%d), invoking self-heal fix", target.Repo, issue.Number, attempt+1, worker.Config.VerifyMaxRetries)
+			promptOpts.VerifyFailure = execx.Tail(verifyErr.Error(), 120)
+			fixPrompt := prompt.BuildVerifyFix(promptOpts)
+			fixResult, fixErr := runner.Run(ctx, fixPrompt, "", execx.Options{
+				Dir:     wtDir,
+				Env:     agentEnv,
+				Timeout: reviewTimeout,
+				Stream:  logger.Writer(),
+			})
+			logAgentTails("verify-fix", fixResult, logger)
+			if fixErr != nil {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "验证自愈修复执行失败。", fixErr, logger)
+			}
+			if paused, pauseErr := worker.handleDecisionIfPresent(ctx, target, ghClient, issue, profileName, progress, decisionPath, logger); pauseErr != nil {
+				return pauseErr
+			} else if paused {
+				return nil
+			}
+			if fixResult.ExitCode != 0 {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "验证自愈修复没有成功完成。", fmt.Errorf("exit code %d", fixResult.ExitCode), logger)
+			}
+			if diffOK, diffOutput := worker.Workspace.DiffCheckIn(ctx, wtDir); !diffOK {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "修复后工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
+			}
+		}
 	}
 
-	changed, err := worker.Workspace.CommitAll(ctx, fmt.Sprintf("chore: apply automated changes for issue #%d", issue.Number))
+	if profile.ShouldRunTaskLog() {
+		logPrompt := prompt.BuildTaskLog(promptOpts)
+		logResult, logErr := runner.Run(ctx, logPrompt, meta.Session, execx.Options{
+			Dir:     wtDir,
+			Env:     agentEnv,
+			Timeout: taskLogTimeout,
+			Stream:  logger.Writer(),
+		})
+		if logErr != nil {
+			logger.Printf("task log skipped for %s issue #%d: %v", target.Repo, issue.Number, logErr)
+		} else {
+			if logResult.Stdout != "" {
+				logger.Printf("task log stdout tail:\n%s", execx.Tail(logResult.Stdout, 40))
+			}
+			if logResult.ExitCode != 0 {
+				logger.Printf("task log agent exited with code %d", logResult.ExitCode)
+			}
+		}
+		if err := worker.saveTaskLogFromDir(wtDir, target.Repo, issue.Number, logger); err != nil {
+			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "保存任务日志失败。", err, logger)
+		}
+	}
+
+	progress.Advance(ctx, "提交并创建草稿 PR")
+	controlFiles := []string{decisionFile, ".dsh-task-log.md", ".dsh-report.md"}
+	changed, err := worker.Workspace.ValidateAndCommitIn(ctx, wtDir, fmt.Sprintf("chore: apply automated changes for issue #%d", issue.Number), controlFiles, profile.ForbiddenPaths, profile.MaxFileSizeBytes)
 	if err != nil {
-		return worker.fail(ctx, issue.Number, "提交任务结果失败。", err, logger)
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "校验或提交任务结果失败。", err, logger)
 	}
 	if !changed {
-		worker.comment(ctx, issue.Number, "Agent 完成，但没有产生任何修改。", logger)
-		worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Done}, []string{worker.Config.Labels.Running}, logger)
+		worker.comment(ctx, ghClient, issue.Number, "Agent 完成，但没有产生任何修改。", logger)
+		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Done}, []string{target.Labels.Running}, logger)
+		progress.Finish(ctx, "done", "未产生文件变更")
+		_ = worker.Workspace.CleanupWorktree(ctx, target, issue.Number)
+		worker.emitNotification(ctx, notify.Event{
+			Type:        notify.EventDone,
+			Repo:        target.Repo,
+			IssueNumber: issue.Number,
+			IssueTitle:  issue.Title,
+			IssueURL:    issue.URL,
+			Profile:     profileName,
+			Message:     "Completed with no repository changes.",
+			Timestamp:   worker.now().UTC(),
+		}, logger)
 		return nil
 	}
 
-	if err := worker.Workspace.PushBranch(ctx, branch); err != nil {
-		return worker.fail(ctx, issue.Number, "推送分支失败。", err, logger)
+	if err := worker.Workspace.PushBranchIn(ctx, wtDir, branch); err != nil {
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "推送分支失败。", err, logger)
 	}
 
-	pr, err := worker.ensureDraftPR(ctx, issue, meta, branch)
+	pr, err := worker.ensureTargetDraftPR(ctx, target, ghClient, issue, meta, profile, wtDir, branch)
 	if err != nil {
-		return worker.fail(ctx, issue.Number, "创建草稿 PR 失败。", err, logger)
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "创建草稿 PR 失败。", err, logger)
 	}
 	if pr.URL != "" {
-		worker.comment(ctx, issue.Number, fmt.Sprintf("已创建草稿 PR: %s", pr.URL), logger)
+		worker.comment(ctx, ghClient, issue.Number, fmt.Sprintf("已创建草稿 PR: %s", pr.URL), logger)
 	}
-	worker.labels(ctx, issue.Number, []string{worker.Config.Labels.Done}, []string{worker.Config.Labels.Running}, logger)
+	worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Done}, []string{target.Labels.Running}, logger)
+	progress.Finish(ctx, "done", fmt.Sprintf("已创建草稿 PR: %s", pr.URL))
+	if cleanupErr := worker.Workspace.CleanupWorktree(ctx, target, issue.Number); cleanupErr != nil {
+		logger.Printf("warning: cleanup worktree for %s issue #%d: %v", target.Repo, issue.Number, cleanupErr)
+	}
+	worker.emitNotification(ctx, notify.Event{
+		Type:        notify.EventDone,
+		Repo:        target.Repo,
+		IssueNumber: issue.Number,
+		IssueTitle:  issue.Title,
+		IssueURL:    issue.URL,
+		PRURL:       pr.URL,
+		Profile:     profileName,
+		Message:     "Draft pull request created.",
+		Timestamp:   worker.now().UTC(),
+	}, logger)
 	return nil
 }
 
-func (worker *Worker) claim(ctx context.Context, number int, logger *logging.Logger) (bool, error) {
-	current, err := worker.GH.ViewIssue(ctx, number)
+func (worker *Worker) recoverStaleRunning(ctx context.Context, target config.RepoTarget) error {
+	if worker.Config.StaleRunningTimeout <= 0 {
+		return nil
+	}
+	ghClient := worker.ghClient(target.Repo)
+	running, err := ghClient.ListIssues(ctx, target.Labels.Running)
+	if err != nil {
+		return fmt.Errorf("list running issues for %s: %w", target.Repo, err)
+	}
+	for _, issue := range running {
+		meta, found, parseErr := metadata.ParseOptionalTaskState(issue.Body)
+		if parseErr != nil || !found || meta.StartedAt == "" {
+			continue
+		}
+		startedAt, timeErr := time.Parse(time.RFC3339, meta.StartedAt)
+		if timeErr != nil {
+			continue
+		}
+		if worker.now().Sub(startedAt) < worker.Config.StaleRunningTimeout {
+			continue
+		}
+		log.Printf("recovering stale running issue %s #%d (startedAt=%s)", target.Repo, issue.Number, meta.StartedAt)
+		_ = ghClient.Comment(ctx, issue.Number, fmt.Sprintf("检测到任务在 `%s` 状态停留超过 %s（开始于 %s），已自动回收状态并清理临时工作区。", target.Labels.Running, worker.Config.StaleRunningTimeout, meta.StartedAt))
+		_ = ghClient.EditLabels(ctx, issue.Number, []string{target.Labels.Failed}, []string{target.Labels.Running, target.Labels.NeedsHuman})
+		if worker.Workspace != nil {
+			_ = worker.Workspace.CleanupWorktree(ctx, target, issue.Number)
+		}
+		worker.emitNotification(ctx, notify.Event{
+			Type:        notify.EventStaleRecovered,
+			Repo:        target.Repo,
+			IssueNumber: issue.Number,
+			IssueTitle:  issue.Title,
+			IssueURL:    issue.URL,
+			Profile:     meta.Profile,
+			Message:     fmt.Sprintf("Recovered stale running issue (started at %s).", meta.StartedAt),
+			Timestamp:   worker.now().UTC(),
+		}, nil)
+	}
+	return nil
+}
+
+func (worker *Worker) authorizeIssue(ctx context.Context, ghClient RepoGitHub, issue gh.Issue, profile config.ProfileConfig) (bool, string, error) {
+	if len(profile.AllowedAuthors) > 0 {
+		matched := false
+		for _, allowed := range profile.AllowedAuthors {
+			if strings.EqualFold(strings.TrimSpace(allowed), strings.TrimSpace(issue.Author.Login)) && issue.Author.Login != "" {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false, fmt.Sprintf("author @%s is not in allowed_authors", issue.Author.Login), nil
+		}
+	}
+	if len(profile.RequireAuthorAssociation) > 0 {
+		assoc, err := ghClient.IssueAuthorAssociation(ctx, issue.Number)
+		if err != nil {
+			return false, "", err
+		}
+		matched := false
+		for _, allowed := range profile.RequireAuthorAssociation {
+			if strings.EqualFold(strings.TrimSpace(allowed), strings.TrimSpace(assoc)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false, fmt.Sprintf("author_association %q is not permitted", assoc), nil
+		}
+	}
+	return true, "", nil
+}
+
+func (worker *Worker) prepareTaskMetadata(ctx context.Context, target config.RepoTarget, ghClient RepoGitHub, profile config.ProfileConfig, profileName string, issue gh.Issue, pendingLabel string, logger *logging.Logger) (metadata.IssueMetadata, string, bool, error) {
+	if profile.Mode == config.ProfileModeVersionSync {
+		meta, err := metadata.ParseIssueMetadata(issue.Body)
+		if err != nil {
+			worker.comment(ctx, ghClient, issue.Number, fmt.Sprintf("无法读取任务信息，任务失败。\n\n`%s`", err.Error()), logger)
+			remove := []string{target.Labels.Running, target.Labels.NeedsHuman}
+			if pendingLabel != "" {
+				remove = append(remove, pendingLabel)
+			}
+			worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Failed}, remove, logger)
+			worker.emitNotification(ctx, notify.Event{
+				Type:        notify.EventFailed,
+				Repo:        target.Repo,
+				IssueNumber: issue.Number,
+				IssueTitle:  issue.Title,
+				IssueURL:    issue.URL,
+				Profile:     profileName,
+				Message:     "无法读取任务信息: " + err.Error(),
+				Timestamp:   worker.now().UTC(),
+			}, logger)
+			return metadata.IssueMetadata{}, "", true, nil
+		}
+		comparison, compareErr := version.Compare(meta.Latest, meta.Current)
+		if compareErr != nil {
+			return metadata.IssueMetadata{}, "", true, worker.failTarget(ctx, target, ghClient, issue, pendingLabel, profileName, nil, "版本号无法比较。", compareErr, logger)
+		}
+		if comparison <= 0 {
+			worker.comment(ctx, ghClient, issue.Number, fmt.Sprintf("任务目标版本已经是 %s，无需更新。", meta.Current), logger)
+			remove := []string{target.Labels.Running}
+			if pendingLabel != "" {
+				remove = append(remove, pendingLabel)
+			}
+			worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Done}, remove, logger)
+			return metadata.IssueMetadata{}, "", true, nil
+		}
+		branch := meta.Branch
+		if branch == "" {
+			branch = profile.BranchPrefix + version.Normalize(meta.Latest)
+		}
+		return meta, branch, false, nil
+	}
+
+	meta, _, err := metadata.ParseOptionalTaskState(issue.Body)
+	if err != nil {
+		return metadata.IssueMetadata{}, "", true, worker.failTarget(ctx, target, ghClient, issue, pendingLabel, profileName, nil, "任务元数据格式错误。", err, logger)
+	}
+	branch := meta.Branch
+	if branch == "" {
+		branch = fmt.Sprintf("%s%d", profile.BranchPrefix, issue.Number)
+	}
+	return meta, branch, false, nil
+}
+
+func (worker *Worker) claimTarget(ctx context.Context, ghClient RepoGitHub, labels config.Labels, pendingLabel string, number int, logger *logging.Logger) (bool, error) {
+	current, err := ghClient.ViewIssue(ctx, number)
 	if err != nil {
 		return false, err
 	}
-	if gh.HasLabel(current, worker.Config.Labels.Running) || !gh.HasLabel(current, worker.Config.Labels.Pending) {
+	if gh.HasLabel(current, labels.Running) || gh.HasLabel(current, labels.Done) || gh.HasLabel(current, labels.Failed) || gh.HasLabel(current, labels.NeedsHuman) {
+		return false, nil
+	}
+	if pendingLabel != "" && !gh.HasLabel(current, pendingLabel) {
 		return false, nil
 	}
 	logger.Printf("claiming issue #%d", number)
-	if err := worker.GH.EditLabels(ctx, number, []string{worker.Config.Labels.Running}, []string{worker.Config.Labels.Pending}); err != nil {
+	var remove []string
+	if pendingLabel != "" {
+		remove = append(remove, pendingLabel)
+	}
+	if err := ghClient.EditLabels(ctx, number, []string{labels.Running}, remove); err != nil {
 		return false, err
 	}
 	return true, nil
 }
 
+func (worker *Worker) handleDecisionIfPresent(ctx context.Context, target config.RepoTarget, ghClient RepoGitHub, issue gh.Issue, profileName string, progress *progressTracker, decisionPath string, logger *logging.Logger) (bool, error) {
+	decision, ok, decisionErr := readDecision(decisionPath)
+	if decisionErr != nil {
+		return false, worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "决策文件无法解析。", decisionErr, logger)
+	}
+	if !ok {
+		return false, nil
+	}
+	body, renderErr := metadata.RenderDecisionComment(decision)
+	if renderErr != nil {
+		return false, worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "决策文件格式不正确。", renderErr, logger)
+	}
+	worker.comment(ctx, ghClient, issue.Number, body+"\n\n<!-- dsh-decision -->", logger)
+	worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.NeedsHuman}, []string{target.Labels.Running}, logger)
+	progress.Finish(ctx, "waiting", "等待维护者决策回复")
+	worker.emitNotification(ctx, notify.Event{
+		Type:        notify.EventNeedsHuman,
+		Repo:        target.Repo,
+		IssueNumber: issue.Number,
+		IssueTitle:  issue.Title,
+		IssueURL:    issue.URL,
+		Profile:     profileName,
+		Message:     fmt.Sprintf("Waiting for maintainer decision: %s", decision.Questions[0].Question),
+		Timestamp:   worker.now().UTC(),
+	}, logger)
+	return true, nil
+}
+
+func buildProgressStages(profile config.ProfileConfig) []string {
+	if profile.Mode == config.ProfileModeInvestigate {
+		return []string{"准备隔离工作区", "执行自动化任务", "发布排查结论"}
+	}
+	stages := []string{"准备隔离工作区", "执行自动化任务"}
+	if profile.ShouldRunReview() {
+		stages = append(stages, "独立代码审查")
+	}
+	if len(profile.VerifyCommands) > 0 {
+		stages = append(stages, "确定性验证门禁")
+	}
+	stages = append(stages, "提交并创建草稿 PR")
+	return stages
+}
+
+func (worker *Worker) ensureProfileDeps(ctx context.Context, wtDir string, profile config.ProfileConfig, env []string, timeout time.Duration, logger *logging.Logger) error {
+	if profile.Mode != config.ProfileModeVersionSync || len(profile.SetupCommands) > 0 {
+		return nil
+	}
+	lockPath := filepath.Join(wtDir, "pnpm-lock.yaml")
+	if _, err := os.Stat(lockPath); err != nil {
+		return nil
+	}
+	nodeModules := filepath.Join(wtDir, "node_modules")
+	if _, err := os.Stat(nodeModules); err == nil {
+		return nil
+	}
+	logger.Printf("detected pnpm-lock.yaml without node_modules; installing dependencies into worktree")
+	cmd := "pnpm install --frozen-lockfile --ignore-scripts --prefer-offline || pnpm install --frozen-lockfile --ignore-scripts"
+	if _, err := worker.runShell(ctx, cmd, execx.Options{
+		Dir:     wtDir,
+		Env:     env,
+		Timeout: timeout,
+		Stream:  logger.Writer(),
+	}); err != nil {
+		return fmt.Errorf("auto pnpm install: %w", err)
+	}
+	return nil
+}
+
+func (worker *Worker) runShellCommands(ctx context.Context, dir, stage string, commands []string, env []string, timeout time.Duration, logger *logging.Logger) error {
+	for _, cmd := range commands {
+		trimmed := strings.TrimSpace(cmd)
+		if trimmed == "" {
+			continue
+		}
+		logger.Printf("running %s command: %s", stage, trimmed)
+		if _, err := worker.runShell(ctx, trimmed, execx.Options{
+			Dir:     dir,
+			Env:     env,
+			Timeout: timeout,
+			Stream:  logger.Writer(),
+		}); err != nil {
+			return fmt.Errorf("%s command %q: %w", stage, trimmed, err)
+		}
+	}
+	return nil
+}
+
+func (worker *Worker) collectMaintainerNotes(ctx context.Context, ghClient RepoGitHub, issueNumber int, resume bool, decisionAnswer string, logger *logging.Logger) []prompt.MaintainerNote {
+	comments, err := ghClient.Comments(ctx, issueNumber)
+	if err != nil {
+		logger.Printf("warning: failed to read comments for issue #%d: %v", issueNumber, err)
+		return nil
+	}
+	var notes []prompt.MaintainerNote
+	for _, c := range comments {
+		if metadata.IsWorkerComment(c.Body) || strings.Contains(c.Body, "<!-- dsh-decision -->") {
+			continue
+		}
+		if c.AuthorAssociation != "OWNER" && c.AuthorAssociation != "MEMBER" && c.AuthorAssociation != "COLLABORATOR" {
+			continue
+		}
+		trimmed := strings.TrimSpace(c.Body)
+		if trimmed == "" {
+			continue
+		}
+		if resume && trimmed == strings.TrimSpace(decisionAnswer) {
+			continue
+		}
+		notes = append(notes, prompt.MaintainerNote{
+			Author: c.User.Login,
+			Body:   trimmed,
+		})
+	}
+	return notes
+}
+
 func (worker *Worker) saveTaskLog(issueNumber int, logger *logging.Logger) error {
-	source := filepath.Join(worker.Config.Workspace, ".dsh-task-log.md")
+	return worker.saveTaskLogFromDir(worker.Config.Workspace, "", issueNumber, logger)
+}
+
+func (worker *Worker) saveTaskLogFromDir(workDir, repo string, issueNumber int, logger *logging.Logger) error {
+	source := filepath.Join(workDir, ".dsh-task-log.md")
 	data, err := os.ReadFile(source)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -328,7 +1051,11 @@ func (worker *Worker) saveTaskLog(issueNumber int, logger *logging.Logger) error
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	base := fmt.Sprintf("%s-issue-%d", time.Now().Format("2006-01-02"), issueNumber)
+	base := fmt.Sprintf("%s-issue-%d", worker.now().Format("2006-01-02"), issueNumber)
+	if strings.TrimSpace(repo) != "" {
+		slug := strings.ReplaceAll(strings.TrimSpace(repo), "/", "-")
+		base = fmt.Sprintf("%s-%s-issue-%d", worker.now().Format("2006-01-02"), slug, issueNumber)
+	}
 	for suffix := 1; ; suffix++ {
 		name := base + ".md"
 		if suffix > 1 {
@@ -352,61 +1079,343 @@ func (worker *Worker) saveTaskLog(issueNumber int, logger *logging.Logger) error
 	}
 }
 
-func (worker *Worker) ensureDraftPR(ctx context.Context, issue gh.Issue, meta metadata.IssueMetadata, branch string) (gh.PullRequest, error) {
-	existing, err := worker.GH.FindDraftPR(ctx, branch)
+func (worker *Worker) ensureTargetDraftPR(ctx context.Context, target config.RepoTarget, ghClient RepoGitHub, issue gh.Issue, meta metadata.IssueMetadata, profile config.ProfileConfig, wtDir, branch string) (gh.PullRequest, error) {
+	existing, err := ghClient.FindDraftPR(ctx, branch)
 	if err != nil {
 		return gh.PullRequest{}, err
 	}
 	if existing != nil {
 		return *existing, nil
 	}
-	body := fmt.Sprintf("Automated task for issue #%d.\n\n- Current: `%s`\n- Latest: `%s`\n- Upstream commit: `%s`\n- Issue: %s\n\nThis PR was created as a draft by issue-autosync. Review and merge manually.", issue.Number, meta.Current, meta.Latest, meta.Commit, issue.URL)
-	return worker.GH.CreateDraftPR(ctx, worker.Config.BaseBranch, branch, fmt.Sprintf("Automated task for issue #%d", issue.Number), body)
+
+	title := fmt.Sprintf("Automated task for issue #%d", issue.Number)
+	if profile.Mode != config.ProfileModeVersionSync && strings.TrimSpace(issue.Title) != "" {
+		title = fmt.Sprintf("Fix #%d: %s", issue.Number, strings.TrimSpace(issue.Title))
+	}
+
+	var body strings.Builder
+	fmt.Fprintf(&body, "Automated task for issue #%d.\n\n", issue.Number)
+	if profile.ShouldCloseIssueOnMerge() {
+		fmt.Fprintf(&body, "Closes #%d\n\n", issue.Number)
+	} else {
+		fmt.Fprintf(&body, "Refs #%d\n\n", issue.Number)
+	}
+	if profile.Mode == config.ProfileModeVersionSync {
+		fmt.Fprintf(&body, "- Current: `%s`\n- Latest: `%s`\n- Upstream commit: `%s`\n", meta.Current, meta.Latest, meta.Commit)
+	}
+	if strings.TrimSpace(issue.URL) != "" {
+		fmt.Fprintf(&body, "- Issue: %s\n", issue.URL)
+	}
+	if len(profile.VerifyCommands) > 0 {
+		fmt.Fprintf(&body, "- Verification gate: passed (%d check(s))\n", len(profile.VerifyCommands))
+	}
+	if profile.Mode == config.ProfileModeVersionSync && profile.UpstreamSubmodule != "" {
+		if summary := worker.Workspace.UpstreamSummaryIn(ctx, wtDir, profile.UpstreamSubmodule, target.BaseBranch); summary != "" {
+			fmt.Fprintf(&body, "\n### Upstream commits\n\n```\n%s\n```\n", summary)
+		}
+	}
+	if stat := worker.Workspace.DiffStatIn(ctx, wtDir, target.BaseBranch); stat != "" {
+		fmt.Fprintf(&body, "\n### Diff summary\n\n```\n%s\n```\n", stat)
+	}
+	body.WriteString("\nThis PR was created as a draft by issue-autosync. Review and merge manually.")
+	body.WriteString("\n\n" + metadata.RenderPRMetadata(metadata.PRMetadata{
+		Issue:   issue.Number,
+		Profile: meta.Profile,
+		Branch:  branch,
+	}))
+
+	return ghClient.CreateDraftPR(ctx, target.BaseBranch, branch, title, body.String())
 }
 
-func (worker *Worker) fail(ctx context.Context, number int, message string, cause error, logger *logging.Logger) error {
-	logger.Printf("issue #%d failed: %v", number, cause)
+func (worker *Worker) failTarget(ctx context.Context, target config.RepoTarget, ghClient RepoGitHub, issue gh.Issue, pendingLabel, profileName string, progress *progressTracker, message string, cause error, logger *logging.Logger) error {
+	logger.Printf("%s issue #%d failed: %v", target.Repo, issue.Number, cause)
 	detail := strings.TrimSpace(cause.Error())
 	if detail == "" {
 		detail = "unknown error"
 	}
-	worker.comment(ctx, number, fmt.Sprintf("%s\n\n```\n%s\n```", message, execx.Tail(detail, 40)), logger)
-	worker.labels(ctx, number, []string{worker.Config.Labels.Failed}, []string{worker.Config.Labels.Running, worker.Config.Labels.NeedsHuman}, logger)
+
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+
+	progress.Finish(cleanupCtx, "failed", message)
+	worker.comment(cleanupCtx, ghClient, issue.Number, fmt.Sprintf("%s\n\n```\n%s\n```", message, execx.Tail(detail, 40)), logger)
+	remove := []string{target.Labels.Running, target.Labels.NeedsHuman}
+	if pendingLabel != "" {
+		remove = append(remove, pendingLabel)
+	}
+	worker.labels(cleanupCtx, ghClient, issue.Number, []string{target.Labels.Failed}, remove, logger)
+	if worker.Workspace != nil {
+		if cleanupErr := worker.Workspace.CleanupWorktree(cleanupCtx, target, issue.Number); cleanupErr != nil {
+			logger.Printf("warning: cleanup worktree on failure for %s issue #%d: %v", target.Repo, issue.Number, cleanupErr)
+		}
+	}
+	worker.emitNotification(ctx, notify.Event{
+		Type:        notify.EventFailed,
+		Repo:        target.Repo,
+		IssueNumber: issue.Number,
+		IssueTitle:  issue.Title,
+		IssueURL:    issue.URL,
+		Profile:     profileName,
+		Message:     fmt.Sprintf("%s %s", message, execx.Tail(detail, 10)),
+		Timestamp:   worker.now().UTC(),
+	}, logger)
+
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	return nil
 }
 
-func (worker *Worker) comment(ctx context.Context, number int, body string, logger *logging.Logger) {
-	if err := worker.GH.Comment(ctx, number, body); err != nil {
+func (worker *Worker) emitNotification(ctx context.Context, event notify.Event, logger *logging.Logger) {
+	if worker.Notifier == nil {
+		return
+	}
+	notifyCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := worker.Notifier.Notify(notifyCtx, event); err != nil {
+		if logger != nil {
+			logger.Printf("warning: send %s notification for %s#%d: %v", event.Type, event.Repo, event.IssueNumber, err)
+		} else {
+			log.Printf("warning: send %s notification for %s#%d: %v", event.Type, event.Repo, event.IssueNumber, err)
+		}
+	}
+}
+
+func (worker *Worker) comment(ctx context.Context, ghClient RepoGitHub, number int, body string, logger *logging.Logger) {
+	if err := ghClient.Comment(ctx, number, body); err != nil {
 		logger.Printf("comment issue #%d failed: %v", number, err)
 	}
 }
 
-func (worker *Worker) labels(ctx context.Context, number int, add, remove []string, logger *logging.Logger) {
-	if err := worker.GH.EditLabels(ctx, number, add, remove); err != nil {
+func (worker *Worker) labels(ctx context.Context, ghClient RepoGitHub, number int, add, remove []string, logger *logging.Logger) {
+	if err := ghClient.EditLabels(ctx, number, add, remove); err != nil {
 		logger.Printf("edit labels for issue #%d failed: %v", number, err)
 	}
 }
 
 func (worker *Worker) printDryRun(ctx context.Context) error {
-	issues, err := worker.GH.ListIssues(ctx, worker.Config.Labels.Pending)
+	repos := worker.Config.EffectiveRepos()
+	if len(repos) == 0 {
+		fmt.Println("no repositories configured")
+		return nil
+	}
+	total := 0
+	for _, target := range repos {
+		ghClient := worker.ghClient(target.Repo)
+		for _, route := range target.Routes {
+			issues, err := ghClient.ListIssues(ctx, route.Label)
+			if err != nil {
+				return err
+			}
+			sortIssuesByNumber(issues)
+			for _, issue := range issues {
+				if hasAnyWorkflowLabel(issue, target.Labels) {
+					continue
+				}
+				total++
+				if err := worker.printIssueDryRun(target, route.Profile, issue); err != nil {
+					fmt.Printf("%s issue #%d error: %v\n", target.Repo, issue.Number, err)
+				}
+			}
+		}
+	}
+	if total == 0 {
+		fmt.Println("no pending issue tasks")
+	}
+	return nil
+}
+
+func (worker *Worker) printIssueDryRun(target config.RepoTarget, profileName string, issue gh.Issue) error {
+	profile, err := worker.Config.ResolveProfile(profileName)
 	if err != nil {
 		return err
 	}
-	if len(issues) == 0 {
-		fmt.Println("no pending issue tasks")
-		return nil
+	opts := prompt.TaskPromptOptions{
+		Mode:               profile.Mode,
+		Repo:               target.Repo,
+		BaseBranch:         target.BaseBranch,
+		IssueNumber:        issue.Number,
+		IssueTitle:         issue.Title,
+		IssueBody:          metadata.StripIssueMetadata(issue.Body),
+		UpstreamSubmodule:  profile.UpstreamSubmodule,
+		ReadFiles:          profile.ReadFiles,
+		Instructions:       profile.Instructions,
+		ReviewInstructions: profile.ReviewInstructions,
+		VerifyCommands:     profile.VerifyCommands,
+		DecisionFile:       worker.decisionFileName(),
 	}
-	for _, issue := range issues {
+	var branch string
+	if profile.Mode == config.ProfileModeVersionSync {
 		meta, metaErr := metadata.ParseIssueMetadata(issue.Body)
 		if metaErr != nil {
-			fmt.Printf("issue #%d metadata error: %v\n", issue.Number, metaErr)
-			continue
+			return metaErr
 		}
-		fmt.Printf("issue #%d: %s -> %s (%s)\n", issue.Number, meta.Current, meta.Latest, meta.Commit)
-		fmt.Printf("branch: %s%s\n\n", worker.Config.BranchPrefix, version.Normalize(meta.Latest))
-		fmt.Println(prompt.Initial(prompt.Options{IssueNumber: issue.Number, Current: meta.Current, Latest: meta.Latest, Commit: meta.Commit}))
+		opts.Current = meta.Current
+		opts.Latest = meta.Latest
+		opts.Commit = meta.Commit
+		branch = profile.BranchPrefix + version.Normalize(meta.Latest)
+		fmt.Printf("[%s] issue #%d (%s): %s -> %s (%s)\n", target.Repo, issue.Number, profileName, meta.Current, meta.Latest, meta.Commit)
+	} else {
+		branch = fmt.Sprintf("%s%d", profile.BranchPrefix, issue.Number)
+		fmt.Printf("[%s] issue #%d (%s): %s\n", target.Repo, issue.Number, profileName, issue.Title)
 	}
+	fmt.Printf("branch: %s\n\n", branch)
+	fmt.Println(prompt.BuildInitial(opts))
 	return nil
+}
+
+func (worker *Worker) ghClient(repo string) RepoGitHub {
+	if worker.GHForRepo != nil {
+		return worker.GHForRepo(repo)
+	}
+	return worker.GH
+}
+
+func (worker *Worker) agentRunner(profileAgent string) (agent.Runner, error) {
+	if strings.TrimSpace(profileAgent) == "" && worker.Agent != nil {
+		return worker.Agent, nil
+	}
+	if worker.AgentForName != nil {
+		name := strings.TrimSpace(profileAgent)
+		if name == "" {
+			name = worker.Config.Agent
+		}
+		return worker.AgentForName(name)
+	}
+	if worker.Agent != nil {
+		return worker.Agent, nil
+	}
+	return nil, errors.New("no agent runner configured")
+}
+
+func (worker *Worker) runShell(ctx context.Context, script string, options execx.Options) (execx.Result, error) {
+	if worker.VerifyRunner != nil {
+		return worker.VerifyRunner(ctx, script, options)
+	}
+	shellCmd, shellArgs := execx.ShellCommand(script)
+	cmdName, cmdArgs, err := sandbox.Wrap(worker.Config, options.Dir, shellCmd, shellArgs)
+	if err != nil {
+		return execx.Result{}, err
+	}
+	return execx.RunOK(ctx, cmdName, cmdArgs, options)
+}
+
+func (worker *Worker) findRepoTarget(repoName string) (config.RepoTarget, error) {
+	repos := worker.Config.EffectiveRepos()
+	if len(repos) == 0 {
+		return config.RepoTarget{}, errors.New("no repositories configured")
+	}
+	trimmed := strings.TrimSpace(repoName)
+	if trimmed == "" {
+		if len(repos) == 1 {
+			return repos[0], nil
+		}
+		return config.RepoTarget{}, errors.New("--repo is required when multiple repositories are configured")
+	}
+	for _, r := range repos {
+		if strings.EqualFold(r.Repo, trimmed) {
+			return r, nil
+		}
+	}
+	return config.RepoTarget{}, fmt.Errorf("repository %q is not configured", trimmed)
+}
+
+func (worker *Worker) resolvePausedProfile(target config.RepoTarget, issue gh.Issue) string {
+	if meta, found, err := metadata.ParseOptionalTaskState(issue.Body); err == nil && found && meta.Profile != "" {
+		return meta.Profile
+	}
+	if len(target.Routes) > 0 {
+		return target.Routes[0].Profile
+	}
+	return "general"
+}
+
+func (worker *Worker) resolveTimeouts(profile config.ProfileConfig) (implTimeout, reviewTimeout, taskLogTimeout time.Duration) {
+	implTimeout = profile.ImplTimeout
+	if implTimeout <= 0 {
+		implTimeout = worker.Config.ImplTimeout
+	}
+	if implTimeout <= 0 {
+		implTimeout = worker.Config.DSHTimeout
+	}
+	if implTimeout <= 0 {
+		implTimeout = 2 * time.Hour
+	}
+
+	reviewTimeout = profile.ReviewTimeout
+	if reviewTimeout <= 0 {
+		reviewTimeout = worker.Config.ReviewTimeout
+	}
+	if reviewTimeout <= 0 {
+		reviewTimeout = 30 * time.Minute
+	}
+
+	taskLogTimeout = worker.Config.TaskLogTimeout
+	if taskLogTimeout <= 0 {
+		taskLogTimeout = 10 * time.Minute
+	}
+	return implTimeout, reviewTimeout, taskLogTimeout
+}
+
+func (worker *Worker) acquireRunLock() (*lock.Guard, bool, error) {
+	lockPath := filepath.Join(worker.logDir(), "issue-autosync.lock")
+	guard, err := lock.Acquire(lockPath)
+	if errors.Is(err, lock.ErrLocked) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("acquire lock %s: %w", lockPath, err)
+	}
+	return guard, true, nil
+}
+
+func (worker *Worker) prepareAgentEnv() []string {
+	emptyGH := filepath.Join(worker.logDir(), "empty-gh-config")
+	_ = os.MkdirAll(emptyGH, 0o700)
+	return config.SanitizeAgentEnv(os.Environ(), emptyGH, worker.Config.EnvStrip)
+}
+
+func (worker *Worker) logDir() string {
+	if strings.TrimSpace(worker.Config.LogDir) != "" {
+		return worker.Config.LogDir
+	}
+	return os.TempDir()
+}
+
+func (worker *Worker) decisionFileName() string {
+	if strings.TrimSpace(worker.Config.DecisionFile) != "" {
+		return worker.Config.DecisionFile
+	}
+	return ".dsh-decision.json"
+}
+
+func (worker *Worker) now() time.Time {
+	if worker.Now != nil {
+		return worker.Now()
+	}
+	return time.Now()
+}
+
+func sortIssuesByNumber(issues []gh.Issue) {
+	sort.Slice(issues, func(left, right int) bool {
+		return issues[left].Number < issues[right].Number
+	})
+}
+
+func hasAnyWorkflowLabel(issue gh.Issue, labels config.Labels) bool {
+	return gh.HasLabel(issue, labels.Running) ||
+		gh.HasLabel(issue, labels.Done) ||
+		gh.HasLabel(issue, labels.Failed) ||
+		gh.HasLabel(issue, labels.NeedsHuman)
+}
+
+func logAgentTails(stage string, result execx.Result, logger *logging.Logger) {
+	if result.Stdout != "" {
+		logger.Printf("%s stdout tail:\n%s", stage, execx.Tail(result.Stdout, 120))
+	}
+	if result.Stderr != "" {
+		logger.Printf("%s stderr tail:\n%s", stage, execx.Tail(result.Stderr, 120))
+	}
 }
 
 func readDecision(path string) (metadata.Decision, bool, error) {
@@ -427,6 +1436,7 @@ func readDecision(path string) (metadata.Decision, bool, error) {
 	return decision, true, nil
 }
 
+// FindDecisionReply finds the latest maintainer reply posted after the last dsh-decision comment.
 func FindDecisionReply(comments []gh.Comment) (string, bool) {
 	lastDecision := -1
 	for index, comment := range comments {

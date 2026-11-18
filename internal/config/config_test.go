@@ -1,6 +1,10 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -19,6 +23,9 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	if cfg.Agent != "dsh" || cfg.PiCommand != "pi" {
 		t.Fatalf("unexpected agent defaults: %+v", cfg)
 	}
+	if len(cfg.EffectiveRepos()) != 1 || cfg.EffectiveRepos()[0].Routes[0].Profile != "pstack-sync" {
+		t.Fatalf("unexpected effective repos: %+v", cfg.EffectiveRepos())
+	}
 }
 
 func TestLoadFromEnvCustom(t *testing.T) {
@@ -30,7 +37,7 @@ func TestLoadFromEnvCustom(t *testing.T) {
 		"AUTOSYNC_DSH_TIMEOUT":   "30m",
 		"AUTOSYNC_DSH_ARGS":      "--foo bar",
 		"AUTOSYNC_PI_COMMAND":    "/opt/pi",
-		"AUTOSYNC_PI_ARGS":       "--model test",
+		"AUTOSYNC_PI_ARGS":       `--model "my model"`,
 		"AUTOSYNC_LABEL_PENDING": "todo",
 	}
 	cfg, err := LoadFromEnv(func(key string) string { return values[key] })
@@ -43,7 +50,7 @@ func TestLoadFromEnvCustom(t *testing.T) {
 	if cfg.DSHTimeout != 30*time.Minute || len(cfg.DSHArgs) != 2 || cfg.Labels.Pending != "todo" {
 		t.Fatalf("unexpected custom config: %+v", cfg)
 	}
-	if cfg.Agent != "pi" || cfg.PiCommand != "/opt/pi" || len(cfg.PiArgs) != 2 {
+	if cfg.Agent != "pi" || cfg.PiCommand != "/opt/pi" || !reflect.DeepEqual(cfg.PiArgs, []string{"--model", "my model"}) {
 		t.Fatalf("unexpected custom agent config: %+v", cfg)
 	}
 }
@@ -78,5 +85,313 @@ func TestLoadFromEnvRejectsBadAgent(t *testing.T) {
 		return ""
 	}); err == nil {
 		t.Fatal("LoadFromEnv() accepted an invalid agent")
+	}
+}
+
+func TestSplitArgs(t *testing.T) {
+	got, err := SplitArgs(`--provider magpie --system "hello \"world\" // keep" 'single quoted'`)
+	if err != nil {
+		t.Fatalf("SplitArgs() error = %v", err)
+	}
+	want := []string{"--provider", "magpie", "--system", `hello "world" // keep`, "single quoted"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("SplitArgs() = %#v, want %#v", got, want)
+	}
+	if _, err := SplitArgs(`--model "unclosed`); err == nil {
+		t.Fatal("SplitArgs() accepted unterminated quote")
+	}
+}
+
+func TestLoadFileJSONCAndMultiRepo(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "autosync.jsonc")
+	content := `{
+		// Global settings
+		"workspace_root": "/srv/work",
+		"log_dir": "/var/log/autosync",
+		"max_issues_per_run": 5,
+		"agent": "pi",
+		"pi_args": ["--provider", "magpie"],
+		/* Custom profiles */
+		"profiles": {
+			"go-fix": {
+				"mode": "general",
+				"branch_prefix": "fix/issue-",
+				"verify_commands": ["go test ./..."],
+			},
+		},
+		"repos": [
+			{
+				"repo": "paipaipai666/dsh-pstack",
+				"base_branch": "fork/main",
+				"routes": [
+					{ "label": "pstack-update", "profile": "pstack-sync" },
+					{ "label": "agent-task", "profile": "general" }
+				]
+			},
+			{
+				"repo": "acme/backend",
+				"allow_in_repo_config": false,
+				"routes": [
+					{ "label": "ai-fix", "profile": "go-fix" }
+				]
+			}
+		],
+	}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := LoadFile(cfgPath, func(key string) string {
+		if key == "AUTOSYNC_DRY_RUN" {
+			return "1"
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatalf("LoadFile() error = %v", err)
+	}
+	if !cfg.DryRun || cfg.MaxIssuesPerRun != 5 || len(cfg.Repos) != 2 {
+		t.Fatalf("unexpected file config: %+v", cfg)
+	}
+	if cfg.Repos[1].AllowInRepoConfig {
+		t.Fatal("expected AllowInRepoConfig=false for second repo")
+	}
+	prof, err := cfg.ResolveProfile("go-fix")
+	if err != nil {
+		t.Fatalf("ResolveProfile(go-fix) error = %v", err)
+	}
+	if prof.Mode != ProfileModeGeneral || prof.BranchPrefix != "fix/issue-" || !prof.ShouldCloseIssueOnMerge() {
+		t.Fatalf("unexpected go-fix profile: %+v", prof)
+	}
+}
+
+func TestLoadFileRejectsUnknownField(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "bad.jsonc")
+	if err := os.WriteFile(cfgPath, []byte(`{"unknown_key": 1, "repos": [{"repo":"a/b","routes":[{"label":"x","profile":"general"}]}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFile(cfgPath, nil); err == nil {
+		t.Fatal("LoadFile() accepted unknown field")
+	}
+}
+
+func TestInRepoConfigLoadAndMergeGuardrails(t *testing.T) {
+	dir := t.TempDir()
+	ghDir := filepath.Join(dir, ".github")
+	if err := os.MkdirAll(ghDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inRepoJSONC := `{
+		// Repo verification
+		"verify_commands": ["go test ./..."],
+		"forbidden_paths": ["secrets/"],
+		"max_file_size_bytes": 10485760,
+		"profiles": {
+			"general": {
+				"instructions": ["Keep changes minimal."]
+			}
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(ghDir, "issue-autosync.jsonc"), []byte(inRepoJSONC), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	inRepo, found, err := LoadInRepoConfig(dir)
+	if err != nil || !found {
+		t.Fatalf("LoadInRepoConfig() = %v, %v", found, err)
+	}
+	base, err := (Config{}).ResolveProfile("general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := MergeInRepoProfile(base, inRepo, "general")
+	if !reflect.DeepEqual(merged.VerifyCommands, []string{"go test ./..."}) {
+		t.Fatalf("VerifyCommands = %#v", merged.VerifyCommands)
+	}
+	if !reflect.DeepEqual(merged.Instructions, []string{"Keep changes minimal."}) {
+		t.Fatalf("Instructions = %#v", merged.Instructions)
+	}
+	// Server forbidden path ".github/workflows/" must be preserved alongside repo "secrets/".
+	if !reflect.DeepEqual(merged.ForbiddenPaths, []string{".github/workflows/", "secrets/"}) {
+		t.Fatalf("ForbiddenPaths = %#v", merged.ForbiddenPaths)
+	}
+	// In-repo config cannot raise max_file_size_bytes above server limit (5 MiB).
+	if merged.MaxFileSizeBytes != defaultMaxFileSizeBytes {
+		t.Fatalf("MaxFileSizeBytes = %d, want %d", merged.MaxFileSizeBytes, defaultMaxFileSizeBytes)
+	}
+}
+
+func TestInRepoConfigRejectsPathTraversal(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".issue-autosync.json"), []byte(`{"read_files":["../../etc/passwd"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadInRepoConfig(dir); err == nil {
+		t.Fatal("LoadInRepoConfig() accepted path traversal")
+	}
+}
+
+func TestSanitizeAgentEnv(t *testing.T) {
+	base := []string{
+		"PATH=/usr/bin",
+		"GH_TOKEN=secret",
+		"github_token=secret2",
+		"SSH_AUTH_SOCK=/tmp/agent.sock",
+		"AUTOSYNC_REPO=a/b",
+		"HOME=/home/issue-sync",
+	}
+	got := SanitizeAgentEnv(base, "/tmp/empty-gh", []string{"MY_SECRET"})
+	joined := strings.Join(got, "\n")
+	for _, banned := range []string{"GH_TOKEN=", "github_token=", "SSH_AUTH_SOCK=", "AUTOSYNC_REPO="} {
+		if strings.Contains(joined, banned) {
+			t.Fatalf("SanitizeAgentEnv leaked %q:\n%s", banned, joined)
+		}
+	}
+	for _, required := range []string{"PATH=/usr/bin", "HOME=/home/issue-sync", "GH_CONFIG_DIR=/tmp/empty-gh", "GIT_TERMINAL_PROMPT=0", "GIT_SSH_COMMAND=false"} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("SanitizeAgentEnv missing %q:\n%s", required, joined)
+		}
+	}
+}
+
+func TestDetectNotifyType(t *testing.T) {
+	cases := map[string]string{
+		"https://open.feishu.cn/open-apis/bot/v2/hook/abc":  "feishu",
+		"https://open.larksuite.com/open-apis/bot/v2/hook/": "feishu",
+		"https://hooks.slack.com/services/T00/B00/XXX":      "slack",
+		"https://discord.com/api/webhooks/123/abc":          "discord",
+		"https://api.telegram.org/bot123:XYZ/sendMessage":   "telegram",
+		"https://example.com/autosync-events":               "generic",
+	}
+	for url, want := range cases {
+		if got := DetectNotifyType(url); got != want {
+			t.Fatalf("DetectNotifyType(%q) = %q, want %q", url, got, want)
+		}
+	}
+}
+
+func TestLoadFileServerAndNotifyConfig(t *testing.T) {
+	dir := t.TempDir()
+	secretFile := filepath.Join(dir, "webhook.secret")
+	if err := os.WriteFile(secretFile, []byte("file-secret-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "serve.jsonc")
+	content := `{
+		"server": {
+			"listen": "0.0.0.0:9090",
+			"webhook_path": "/hooks/gh",
+			"webhook_secret_file": "` + filepath.ToSlash(secretFile) + `",
+			"webhook_secret_env": "CUSTOM_HOOK_SECRET",
+			"poll_interval": "15m",
+			"queue_size": 64
+		},
+		"notify": {
+			"events": ["needs_human", "failed", "done"],
+			"targets": [
+				{
+					"url_env": "FEISHU_BOT_URL",
+					"secret_env": "FEISHU_BOT_SECRET"
+				},
+				{
+					"url_env": "UNSET_OPTIONAL_URL"
+				}
+			]
+		},
+		"repos": [
+			{
+				"repo": "acme/demo",
+				"routes": [{ "label": "agent-task", "profile": "general" }]
+			}
+		]
+	}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	env := map[string]string{
+		"FEISHU_BOT_URL":    "https://open.feishu.cn/open-apis/bot/v2/hook/xyz",
+		"FEISHU_BOT_SECRET": "feishu-sec",
+	}
+	cfg, err := LoadFile(cfgPath, func(k string) string { return env[k] })
+	if err != nil {
+		t.Fatalf("LoadFile() error = %v", err)
+	}
+	if cfg.Server.Listen != "0.0.0.0:9090" || cfg.Server.WebhookPath != "/hooks/gh" || cfg.Server.WebhookSecret != "file-secret-value" || cfg.Server.PollInterval != 15*time.Minute || cfg.Server.QueueSize != 64 {
+		t.Fatalf("unexpected server config: %+v", cfg.Server)
+	}
+	if len(cfg.Notify.Targets) != 1 || cfg.Notify.Targets[0].Type != "feishu" || cfg.Notify.Targets[0].Secret != "feishu-sec" {
+		t.Fatalf("unexpected notify config: %+v", cfg.Notify)
+	}
+	stripJoined := strings.Join(cfg.EnvStrip, ",")
+	for _, key := range []string{"CUSTOM_HOOK_SECRET", "FEISHU_BOT_URL", "FEISHU_BOT_SECRET", "UNSET_OPTIONAL_URL"} {
+		if !strings.Contains(stripJoined, key) {
+			t.Fatalf("expected %q in EnvStrip, got %v", key, cfg.EnvStrip)
+		}
+	}
+}
+
+func TestInvestigateConcurrencyAndSandboxConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "phase3.jsonc")
+	content := `{
+		"max_concurrency": 3,
+		"progress_comment": false,
+		"sandbox": {
+			"mode": "auto",
+			"bwrap_command": "/usr/bin/bwrap",
+			"extra_ro_bind": ["/opt/tools"],
+			"extra_rw_bind": ["/var/cache/pnpm"],
+			"unshare_net": true
+		},
+		"repos": [
+			{
+				"repo": "acme/demo",
+				"routes": [
+					{ "label": "triage", "profile": "investigate" }
+				]
+			}
+		]
+	}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFile(cfgPath, nil)
+	if err != nil {
+		t.Fatalf("LoadFile() error = %v", err)
+	}
+	if cfg.EffectiveMaxConcurrency() != 3 {
+		t.Fatalf("EffectiveMaxConcurrency() = %d, want 3", cfg.EffectiveMaxConcurrency())
+	}
+	if cfg.ShouldPostProgress() {
+		t.Fatal("expected ShouldPostProgress() == false")
+	}
+	if cfg.Sandbox.Mode != "auto" || cfg.Sandbox.BwrapCommand != "/usr/bin/bwrap" || !cfg.Sandbox.UnshareNet {
+		t.Fatalf("unexpected sandbox config: %+v", cfg.Sandbox)
+	}
+	prof, err := cfg.ResolveProfile("investigate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prof.Mode != ProfileModeInvestigate || prof.ShouldRunReview() || prof.ShouldAllowPRFeedback() {
+		t.Fatalf("unexpected investigate profile: %+v", prof)
+	}
+	env := SanitizeAgentEnv([]string{"GIT_OPTIONAL_LOCKS=1"}, "/tmp/empty-gh", nil)
+	if !strings.Contains(strings.Join(env, "\n"), "GIT_OPTIONAL_LOCKS=0") {
+		t.Fatalf("expected GIT_OPTIONAL_LOCKS=0 in sanitized env: %v", env)
+	}
+}
+
+func TestRejectsBadSandboxMode(t *testing.T) {
+	_, err := LoadFromEnv(func(k string) string {
+		if k == "AUTOSYNC_SANDBOX" {
+			return "docker"
+		}
+		return ""
+	})
+	if err == nil {
+		t.Fatal("expected invalid sandbox mode error")
 	}
 }

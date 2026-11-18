@@ -1,0 +1,97 @@
+{
+  // Root directory for shared repo clones and per-issue git worktrees
+  "workspace_root": "/srv/issue-autosync",
+  "log_dir": "/var/log/issue-autosync",
+  "log_retention_days": 30,
+
+  // Prevent one timer tick from monopolizing the host across many issues
+  "max_issues_per_run": 3,
+  // Controlled multi-task concurrency (per-base-repo locks protect git clones/worktrees)
+  "max_concurrency": 2,
+  // Create and update a single live <!-- dsh-progress --> comment while running
+  "progress_comment": true,
+  "stale_running_timeout": "3h",
+  "verify_max_retries": 1,
+
+  // Linux filesystem sandbox for coding agents & shell hooks ("off", "auto", or "bwrap")
+  "sandbox": {
+    "mode": "auto",
+    "bwrap_command": "bwrap",
+    "unshare_net": false
+  },
+
+  "agent": "dsh",
+  "dsh_profile": "headless",
+  "impl_timeout": "90m",
+  "review_timeout": "30m",
+  "task_log_timeout": "10m",
+
+  // Daemon mode settings (`issue-autosync serve`)
+  "server": {
+    "listen": "127.0.0.1:8080",
+    "webhook_path": "/webhook/github",
+    // Read webhook secret from AUTOSYNC_WEBHOOK_SECRET or a 0600 secret file
+    "webhook_secret_env": "AUTOSYNC_WEBHOOK_SECRET",
+    // Periodic reconciliation sweep interval (0s disables timer fallback)
+    "poll_interval": "10m",
+    "queue_size": 128
+  },
+
+  // Outbound status notifications (Feishu, Slack, Discord, Telegram, or Generic JSON)
+  "notify": {
+    "events": ["needs_human", "failed", "stale_recovered"],
+    "targets": [
+      {
+        "url_env": "FEISHU_WEBHOOK_URL",
+        "secret_env": "FEISHU_WEBHOOK_SECRET"
+      }
+    ]
+  },
+
+  // Optional custom profiles (built-in "general", "pstack-sync", and "investigate" are always available)
+  "profiles": {
+    "pstack-sync": {
+      "verify_commands": [
+        "pnpm exec vp check",
+        "pnpm exec vp test",
+        "pnpm exec vp run generate:check"
+      ]
+    },
+    "go-bugfix": {
+      "mode": "general",
+      "branch_prefix": "auto/fix-",
+      "require_author_association": ["OWNER", "MEMBER", "COLLABORATOR"],
+      "read_files": ["AGENTS.md", "CONTRIBUTING.md"],
+      "verify_commands": [
+        "go vet ./...",
+        "go test ./..."
+      ],
+      "forbidden_paths": [
+        ".github/workflows/"
+      ],
+      "max_file_size_bytes": 2097152
+    }
+  },
+
+  "repos": [
+    {
+      "repo": "paipaipai666/dsh-pstack",
+      "base_branch": "fork/main",
+      "allow_in_repo_config": true,
+      "routes": [
+        { "label": "pstack-update", "profile": "pstack-sync" },
+        { "label": "agent-task", "profile": "general" },
+        { "label": "investigate", "profile": "investigate" }
+      ]
+    },
+    {
+      "repo": "paipaipai666/issue-autosync",
+      "base_branch": "main",
+      "allow_in_repo_config": true,
+      "routes": [
+        { "label": "agent-fix", "profile": "go-bugfix" },
+        { "label": "investigate", "profile": "investigate" }
+      ]
+    }
+  ]
+}

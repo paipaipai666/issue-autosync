@@ -3,41 +3,96 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/paipaipai666/issue-autosync/internal/config"
+	"github.com/paipaipai666/issue-autosync/internal/doctor"
+	"github.com/paipaipai666/issue-autosync/internal/server"
 	"github.com/paipaipai666/issue-autosync/internal/worker"
 )
 
-const version = "0.1.0"
+const version = "0.4.0"
 
 func main() {
-	dryRun := flag.Bool("dry-run", false, "print pending work without changing labels or branches")
-	showVersion := flag.Bool("version", false, "print the version and exit")
-	flag.Parse()
+	args := os.Args[1:]
+	subcommand := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		subcommand = strings.TrimSpace(args[0])
+		args = args[1:]
+	}
+
+	fs := flag.NewFlagSet("issue-autosync", flag.ExitOnError)
+	configPath := fs.String("config", "", "path to JSON/JSONC multi-repo configuration file (overrides AUTOSYNC_CONFIG)")
+	repoFlag := fs.String("repo", "", "target repository (<owner>/<repo>) for single-issue execution")
+	issueNum := fs.Int("issue", 0, "process a single GitHub issue number and exit")
+	serveFlag := fs.Bool("serve", false, "run as a webhook + periodic sweep daemon")
+	listenAddr := fs.String("listen", "", "HTTP listen address override in serve mode (e.g. 127.0.0.1:8080)")
+	dryRun := fs.Bool("dry-run", false, "print pending work without changing labels or branches")
+	notifyTest := fs.Bool("notify-test", false, "send a test notification during doctor preflight check")
+	showVersion := fs.Bool("version", false, "print the version and exit")
+	_ = fs.Parse(args)
+
+	if subcommand == "" && fs.NArg() > 0 {
+		subcommand = strings.TrimSpace(fs.Arg(0))
+	}
 
 	if *showVersion {
 		log.Printf("issue-autosync %s", version)
 		return
 	}
 
-	cfg, err := config.Load()
+	switch subcommand {
+	case "", "run", "serve", "doctor":
+	default:
+		log.Fatalf("unknown command %q (supported: run, serve, doctor)", subcommand)
+	}
+
+	cfg, err := config.LoadWithPath(*configPath)
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
 	if *dryRun {
 		cfg.DryRun = true
 	}
+	if strings.TrimSpace(*listenAddr) != "" {
+		cfg.Server.Listen = strings.TrimSpace(*listenAddr)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if subcommand == "doctor" {
+		report := doctor.Run(ctx, cfg, doctor.Options{TestNotify: *notifyTest})
+		fmt.Print(doctor.FormatReport(report))
+		if report.HasFailures() {
+			os.Exit(1)
+		}
+		return
+	}
+
 	workerClient, err := worker.New(cfg)
 	if err != nil {
 		log.Fatalf("create worker: %v", err)
+	}
+
+	if subcommand == "serve" || *serveFlag {
+		srv := server.New(cfg, workerClient, log.Default())
+		if err := srv.Run(ctx); err != nil {
+			log.Fatalf("issue-autosync serve: %v", err)
+		}
+		return
+	}
+
+	if *issueNum > 0 {
+		if err := workerClient.RunSingleIssue(ctx, *repoFlag, *issueNum); err != nil {
+			log.Fatalf("issue-autosync: %v", err)
+		}
+		return
 	}
 	if err := workerClient.Run(ctx); err != nil {
 		log.Fatalf("issue-autosync: %v", err)

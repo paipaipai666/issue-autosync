@@ -1,53 +1,80 @@
 # Issue automation worker
 
-`issue-autosync` is a small Go worker that turns a labeled GitHub issue into an automated agent task. The pstack sync is one task profile, not the boundary of the project.
-
-The current pstack profile watches issues labelled `pstack-update`, runs the configured coding agent headlessly against the fork checkout, and opens a draft pull request. It never merges and never changes the base branch.
+`issue-autosync` is a small Go worker that turns labeled GitHub issues across multiple repositories into automated coding-agent tasks, runs an independent review pass plus deterministic verification gates, and opens draft pull requests. It never merges and never changes the base branch.
 
 ## Why Go
 
 - Single static binary. The VPS does not need a runtime installed for the worker.
 - The worker is a process orchestrator, not a compute service. Go keeps its memory overhead small.
-- `os/exec` and `encoding/json` cover the whole integration with `gh`, `git`, and the selected agent.
+- `os/exec` and `encoding/json` cover the integration with `gh`, `git`, and the selected agent with zero third-party Go dependencies.
 - The repository can be tested on Windows and cross-compiled for Linux.
 
 ## Agents
 
-`AUTOSYNC_AGENT` selects the executor. The default is `dsh`; `pi` uses the Pi coding agent through `pi --print --no-session`. Both adapters receive the task prompt as a command-line argument. DSH persists a session ID in the issue metadata so a maintainer reply can continue the same conversation; Pi runs stateless because Pi 1.5.2 session creation and resume hang in headless mode, so a Pi continuation gets the maintainer answer plus the existing workspace state in a fresh prompt.
+`AUTOSYNC_AGENT` (or `"agent"` in the JSONC config) selects the executor. The default is `dsh`; `pi` uses the Pi coding agent through `pi --print --no-session --approve`. Both adapters receive the task prompt as a command-line argument. DSH persists a session ID in the issue metadata so a maintainer reply can continue the same conversation; Pi runs stateless because Pi 1.5.2 session creation and resume hang in headless mode, so a Pi continuation gets the maintainer answer plus the existing isolated worktree state in a fresh prompt.
 
 For Pi, install the CLI and select it in `/etc/issue-autosync.env`:
 
 ```bash
 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 AUTOSYNC_AGENT=pi
-AUTOSYNC_PI_ARGS=--provider magpie --model workbuddy/deepseek-v4.1-flash
+AUTOSYNC_PI_ARGS='--provider magpie --model workbuddy/deepseek-v4.1-flash'
 ```
 
-Pi has no permission-mode or approval-policy flags; it runs with its default read, bash, edit, and write tools in the configured workspace. Use a dedicated worker account or container so the agent cannot reach unrelated host data.
+When spawning any coding agent, the worker strips host GitHub/SSH credentials (`GH_TOKEN`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK`, `AUTOSYNC_*`), points `GH_CONFIG_DIR` at an empty directory, and does not grant `.git` directory write access to `dsh`. Git commits, pushes, and GitHub API calls are performed solely by the Go worker.
+
+## Multi-repo & Task Profiles
+
+`issue-autosync` supports three task modes out of the box and can watch multiple repositories and label routes via a JSON/JSONC configuration file (`--config /etc/issue-autosync.jsonc` or `AUTOSYNC_CONFIG=/etc/issue-autosync.jsonc`):
+
+- **`general` (built-in)**: handles ordinary bugfix/feature issues with no required `dsh-task` JSON block. Reads the issue title, body, and maintainer comments, runs the agent in an isolated per-issue `git worktree`, reviews the diff, runs `verify_commands`, and creates a draft PR referencing `Closes #<number>`.
+- **`pstack-sync` (built-in, `version-sync` mode)**: watches `pstack-update` issues containing `<!-- dsh-task {"current":"...","latest":"...","commit":"..."} -->` metadata, checks out the target commit in `upstream/cursor-plugins`, automatically installs workspace dependencies offline-first when `pnpm-lock.yaml` is present without `node_modules`, includes an upstream commit log summary in the Draft PR body, and executes the port procedure.
+- **`investigate` (built-in, read-only mode)**: analyzes bug reports, questions, or performance regressions in an isolated worktree without creating commits, pushing branches, or opening PRs. The agent writes its findings to `.dsh-report.md`, and the worker posts the formatted analysis back to the GitHub issue.
+
+See [configs/issue-autosync.example.jsonc](configs/issue-autosync.example.jsonc) for a full multi-repo server configuration.
+
+### In-repo overrides
+
+When `allow_in_repo_config` is `true` (the default), a target repository may include `.github/issue-autosync.jsonc` (or `.issue-autosync.jsonc`) to customize project-specific `read_files`, `setup_commands`, `verify_commands`, `instructions`, `review_instructions`, and additive `forbidden_paths`. Security-sensitive settings (agent selection, credentials, timeouts, author permissions) remain strictly server-controlled. See [configs/in-repo.example.jsonc](configs/in-repo.example.jsonc).
+
+## Isolation, Verification & Resilience
+
+- **Per-issue `git worktree` isolation & controlled concurrency (`max_concurrency`)**: each claimed issue runs in `<workspace_root>/worktrees/<owner>/<repo>/issue-<number>`. When `max_concurrency > 1`, per-base-repo mutexes serialize shared clone/fetch operations while multiple issue or PR worktrees execute concurrently.
+- **Linux `bubblewrap` filesystem sandbox (`sandbox`)**: supports `off`, `auto`, and strict `bwrap` modes on Linux hosts. Mounts `/` read-only, masks host `~/.ssh`, `~/.config/gh`, secret configs/env files, `log_dir`, and sibling worktrees with `tmpfs` / `/dev/null`, and exposes only the active worktree read-write to coding agents and shell hooks (`setup_commands`, `verify_commands`).
+- **Draft PR review feedback loop**: watches `pull_request_review`, `pull_request_review_comment`, and open PR `issue_comment` events (plus sweep reconciliation) from repo maintainers, checks out the PR branch, applies fixes, re-runs review/verify gates, pushes updates, and marks handled with `<!-- dsh-pr-handled -->` (rejecting forks and skipping worker comments to prevent loops).
+- **Live progress comment**: creates a single `<!-- dsh-progress -->` comment on each processed issue and edits it in-place (`PATCH`) across preparation, implementation, review, verification, and completion stages (`progress_comment`, enabled by default).
+- **Host lock (`flock` / `LockFileEx`)**: prevents overlapping cron/timer or manual invocations from racing on the host.
+- **Post-review verification gate + self-healing**: if `verify_commands` fail after implementation and review, the worker feeds the failure output back to the agent for up to `verify_max_retries` (default `1`) repair rounds before failing.
+- **Pre-commit guardrails**: strips control files (`.dsh-decision.json`, `.dsh-task-log.md`, `.dsh-report.md`), rejects edits under `forbidden_paths` (defaults to `.github/workflows/`), and blocks oversized files (`max_file_size_bytes`, default 5 MiB).
+- **Graceful shutdown & orphan recovery**: on `SIGTERM`, failure reporting uses `context.WithoutCancel` with a bounded timeout so issues do not get stuck in `auto-sync-running`; stale running issues exceeding `stale_running_timeout` are automatically recovered on the next sweep.
+- **Transient network backoff**: `gh` API calls and remote `git` operations (`clone`, `fetch`, `submodule update`, `push`) automatically retry temporary 5xx, rate-limit, and connection reset failures with exponential backoff.
+- **Outbound status notifications**: optional webhook alerts to **Feishu/Lark**, **Slack**, **Discord**, **Telegram**, or **Generic HMAC JSON** endpoints on `needs_human`, `failed`, `stale_recovered`, and `done` transitions.
+- **`serve` Webhook daemon + fallback sweep**: long-running mode listening for HMAC-SHA256 verified GitHub `issues`, `issue_comment`, `pull_request_review`, and `pull_request_review_comment` webhooks (plus `/healthz` health & concurrency stats) with deduplicated `inFlight`/`requeue` tracking.
+- **Live streaming & log retention**: subprocess output streams live to `0600` per-issue logs in `log_dir` with automatic retention cleanup (`log_retention_days`, default `30`).
 
 ## State machine
 
-GitHub labels are the durable state. The local process is stateless.
+GitHub labels are the durable state. The local process is stateless (with temporary per-issue worktrees cleaned up on completion or failure).
 
 | Label | Meaning |
 | --- | --- |
-| `pstack-update` | New update issue, waiting for a worker |
+| Route label (e.g. `pstack-update`, `agent-task`) | New issue waiting for a worker |
 | `auto-sync-running` | Worker claimed the issue and is running the agent |
 | `auto-sync-done` | Draft pull request created, or no changes were needed |
-| `auto-sync-failed` | Agent or Git failed; the issue has the error tail |
+| `auto-sync-failed` | Agent, verification gate, or Git failed; the issue has the error tail |
 | `needs-human` | The agent wrote a decision request and is waiting for a maintainer reply |
 
-Issue body contract:
+Issue body contract for `version-sync` profiles (`pstack-sync`):
 
 ```text
 <!-- dsh-task {"current":"0.15.36","latest":"0.15.42","commit":"bf0c7cd..."} -->
 ```
 
-The worker refuses to start without this metadata.
+For `general` profiles, the worker automatically maintains hidden state (`profile`, `branch`, `startedAt`, `session`) inside `<!-- dsh-task ... -->` as the issue progresses; issue authors do not need to write any metadata manually.
 
 ## Decision protocol
 
-When the agent cannot settle a product decision, it writes `.dsh-decision.json` in the repository root:
+When the agent cannot settle a product decision, it writes `.dsh-decision.json` in the worktree root:
 
 ```json
 {
@@ -65,29 +92,65 @@ When the agent cannot settle a product decision, it writes `.dsh-decision.json` 
 }
 ```
 
-The worker posts the questions to the issue and adds `needs-human`. It resumes only when an owner, member, or collaborator replies after the decision comment. The reply is used in a dedicated continuation prompt.
-
-When the agent emits a session event, the worker stores the session ID in the hidden issue metadata and resumes that same session after the reply. The `session` field is omitted for older issues; those fall back to a fresh agent run with the reply in the prompt.
+The worker posts the questions to the issue and adds `needs-human`, keeping the worktree on disk. It resumes only when an `OWNER`, `MEMBER`, or `COLLABORATOR` replies after the decision comment.
 
 ## Task logs
 
-A separate agent task-log pass is run after the implementation completes and asks the agent to write `.dsh-task-log.md` when the run produced something worth recording for maintainers. The log records the environment (ISO time, OS, the agent version, and the project version changed by the task when relevant) and any obstacles, better approaches found later, skill or plugin failures, and harness problems. If there is nothing worth recording, the agent skips the file.
+A separate agent task-log pass runs after implementation, review, and verification complete, writing `.dsh-task-log.md` only when there is something worth recording for maintainers. The worker moves non-empty logs to `log_dir/task-logs/` with mode `0600` and removes the workspace copy so they are never committed or uploaded to GitHub.
 
-The worker writes a non-empty log to `AUTOSYNC_LOG_DIR/task-logs/` as `<date>-issue-<number>.md` with mode `0600` and removes the workspace copy. Task logs stay on the worker host and are never committed to the repository or uploaded to GitHub.
+## CLI usage
 
-## Review pass
+```bash
+# Oneshot sweep across all configured repositories and routes (used by systemd.timer)
+issue-autosync --config /etc/issue-autosync.jsonc
 
-After the implementation agent finishes, the worker runs a separate review agent over the uncommitted working tree. The reviewer compares the changes against `origin/<base>`, checks generated output, tests, and user-facing documentation for stale version references, then fixes concrete problems in place. The worker commits the review fixes together with the implementation. The review pass cannot commit, push, or change the task goal.
+# Run as a continuous Webhook + reconciliation sweep daemon
+issue-autosync serve --config /etc/issue-autosync.jsonc
+
+# Preview pending tasks and rendered prompts without mutating labels or branches
+issue-autosync --config /etc/issue-autosync.jsonc --dry-run
+
+# Run preflight environment & connectivity diagnostics (optionally test notifications)
+issue-autosync doctor --config /etc/issue-autosync.jsonc
+issue-autosync doctor --config /etc/issue-autosync.jsonc --notify-test
+
+# Process a single issue directly (useful for testing or manual runs)
+issue-autosync --config /etc/issue-autosync.jsonc --repo owner/repo --issue 42
+```
+
+When `--config` and `AUTOSYNC_CONFIG` are unset, `issue-autosync` falls back to legacy single-repo `AUTOSYNC_*` environment variables for 100% backward compatibility.
+
+## Webhook daemon (`serve`) & Notifications
+
+To react to new labels, maintainer decision replies, and Draft PR review comments within seconds instead of waiting for the fallback sweep:
+
+1. Configure `server` in `/etc/issue-autosync.jsonc` and set `AUTOSYNC_WEBHOOK_SECRET` in `/etc/issue-autosync.env` (or `webhook_secret_file`). Unsigned requests are rejected (`503` if unconfigured, `401` on signature mismatch).
+2. Reverse-proxy HTTPS traffic (e.g. Caddy or Nginx) to `127.0.0.1:8080/webhook/github`. `GET /healthz` exposes `queue_depth`, `active_workers`, `max_concurrency`, and running state.
+3. In GitHub repository or organization settings, add a Webhook:
+   - **Payload URL**: `https://your-host.example.com/webhook/github`
+   - **Content type**: `application/json`
+   - **Secret**: same value as `AUTOSYNC_WEBHOOK_SECRET`
+   - **Events**: `Issues`, `Issue comments`, `Pull request reviews`, and `Pull request review comments`
+4. Configure `notify` in `/etc/issue-autosync.jsonc` (or `AUTOSYNC_NOTIFY_URL`) to receive alerts on Feishu/Lark, Slack, Discord, Telegram, or a custom HMAC-signed webhook when an issue pauses for `needs-human`, fails, or is recovered.
+
+To switch a VPS from timer polling to daemon mode:
+
+```bash
+sudo systemctl disable --now issue-autosync.timer
+sudo cp systemd/issue-autosync-serve.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now issue-autosync-serve.service
+```
 
 ## Requirements
 
 - Go 1.25 or newer to build.
-- `git`, `gh`, `pnpm`, and either `dsh` or `pi` on the worker host.
-- A DSH profile with the pstack bundle installed when `AUTOSYNC_AGENT=dsh`.
-- A GitHub token with `Contents`, `Issues`, `Pull requests`, and `Actions` write access.
-- A git deploy key, or an SSH key with push access to the fork.
+- `git`, `gh`, and either `dsh` or `pi` on the worker host (plus project build tools such as `pnpm` when target repositories use them).
+- A DSH profile configured when `agent=dsh`.
+- A GitHub token with `Contents`, `Issues`, and `Pull requests` write access (plus `Actions` if workflows touch it).
+- A git deploy key or SSH key with push access to target repositories.
 
-## Build and test
+## Build, Test & CI/Release
 
 ```bash
 go test ./...
@@ -95,21 +158,29 @@ go vet ./...
 go build -o bin/issue-autosync ./cmd/issue-autosync
 ```
 
+GitHub Actions workflows are included:
+- [.github/workflows/ci.yml](.github/workflows/ci.yml): runs `gofmt` check, `go vet`, `go test -race` (with `bubblewrap` installed on Ubuntu), Windows unit tests, and Linux `amd64` cross-compilation verification.
+- [.github/workflows/release.yml](.github/workflows/release.yml): triggers on `v*` tags to build `linux-amd64`, `linux-arm64`, and `windows-amd64.exe` binaries with `SHA256SUMS.txt` and publish a GitHub Release.
+
 Linux build from Windows:
 
-```bash
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/issue-autosync-linux-amd64 ./cmd/issue-autosync
+```powershell
+$env:GOOS='linux'; $env:GOARCH='amd64'; $env:CGO_ENABLED='0'; go build -trimpath -o bin/issue-autosync-linux-amd64 ./cmd/issue-autosync
 ```
 
 ## Configuration
 
-All settings come from the environment. The defaults are suitable for the `issue-sync` user on the VPS.
+When using a JSONC file (`AUTOSYNC_CONFIG=/etc/issue-autosync.jsonc`), see [configs/issue-autosync.example.jsonc](configs/issue-autosync.example.jsonc).
+
+When using legacy environment-only configuration without a JSONC file, all settings come from `AUTOSYNC_*` variables:
 
 | Variable | Default |
 | --- | --- |
+| `AUTOSYNC_CONFIG` | empty (falls back to env mode below) |
 | `AUTOSYNC_REPO` | `paipaipai666/dsh-pstack` |
 | `AUTOSYNC_BASE_BRANCH` | `fork/main` |
 | `AUTOSYNC_WORKSPACE` | `/srv/issue-autosync/dsh-pstack` |
+| `AUTOSYNC_WORKSPACE_ROOT` | empty |
 | `AUTOSYNC_LOG_DIR` | `/var/log/issue-autosync` |
 | `AUTOSYNC_GH_COMMAND` | `gh` |
 | `AUTOSYNC_GIT_COMMAND` | `git` |
@@ -118,18 +189,35 @@ All settings come from the environment. The defaults are suitable for the `issue
 | `AUTOSYNC_DSH_PROFILE` | `headless` |
 | `AUTOSYNC_DSH_ARGS` | empty |
 | `AUTOSYNC_DSH_TIMEOUT` | `2h` |
+| `AUTOSYNC_REVIEW_TIMEOUT` | `30m` |
 | `AUTOSYNC_PI_COMMAND` | `pi` |
 | `AUTOSYNC_PI_ARGS` | empty |
 | `AUTOSYNC_BRANCH_PREFIX` | `auto/pstack-` |
 | `AUTOSYNC_DECISION_FILE` | `.dsh-decision.json` |
+| `AUTOSYNC_SETUP_COMMANDS` | empty (`;` or newline separated) |
+| `AUTOSYNC_VERIFY_COMMANDS` | empty (`;` or newline separated) |
 | `AUTOSYNC_LABEL_PENDING` | `pstack-update` |
 | `AUTOSYNC_LABEL_RUNNING` | `auto-sync-running` |
 | `AUTOSYNC_LABEL_DONE` | `auto-sync-done` |
 | `AUTOSYNC_LABEL_FAILED` | `auto-sync-failed` |
 | `AUTOSYNC_LABEL_NEEDS_HUMAN` | `needs-human` |
+| `AUTOSYNC_LISTEN` | `127.0.0.1:8080` (`serve` mode bind address) |
+| `AUTOSYNC_WEBHOOK_PATH` | `/webhook/github` |
+| `AUTOSYNC_WEBHOOK_SECRET` | empty (required to accept webhooks in `serve` mode) |
+| `AUTOSYNC_WEBHOOK_SECRET_FILE` | empty |
+| `AUTOSYNC_POLL_INTERVAL` | `10m` (`0s` disables periodic sweeps in `serve` mode) |
+| `AUTOSYNC_NOTIFY_URL` | empty |
+| `AUTOSYNC_NOTIFY_TYPE` | auto-detected from URL (`feishu`, `slack`, `discord`, `telegram`, `generic`) |
+| `AUTOSYNC_NOTIFY_SECRET` | empty |
+| `AUTOSYNC_NOTIFY_CHAT_ID` | empty (required for `telegram`) |
+| `AUTOSYNC_NOTIFY_EVENTS` | `needs_human,failed,stale_recovered` |
+| `AUTOSYNC_MAX_CONCURRENCY` | `1` |
+| `AUTOSYNC_PROGRESS_COMMENT` | `true` |
+| `AUTOSYNC_SANDBOX` | `off` (`off`, `auto`, or `bwrap`) |
+| `AUTOSYNC_BWRAP_COMMAND` | `bwrap` |
 | `AUTOSYNC_DRY_RUN` | `0` |
 
-Quote values that contain spaces, for example `AUTOSYNC_PI_ARGS="--provider magpie --model workbuddy/deepseek-v4.1-flash"`.
+Quote values that contain spaces, for example `AUTOSYNC_PI_ARGS='--provider magpie --model workbuddy/deepseek-v4.1-flash'`.
 
 ## VPS install
 
@@ -143,14 +231,9 @@ sudo install -m 600 -o issue-sync -g issue-sync /root/.ssh/dsh-sync_ed25519 /hom
 sudo install -m 600 -o issue-sync -g issue-sync /root/.ssh/known_hosts /home/issue-sync/.ssh/known_hosts
 sudo -u issue-sync git config --global user.name issue-autosync
 sudo -u issue-sync git config --global user.email issue-autosync@users.noreply.github.com
-sudo -u issue-sync git clone git@github.com:paipaipai666/dsh-pstack.git /srv/issue-autosync/dsh-pstack
-sudo -u issue-sync git -C /srv/issue-autosync/dsh-pstack submodule update --init --recursive
-sudo -u issue-sync -H bash -lc 'cd /srv/issue-autosync/dsh-pstack && pnpm install --frozen-lockfile --ignore-scripts'
 ```
 
-Install `pnpm` 12.15.0, the version in `devEngines`, before that install. The worker does not install dependencies on its own; the pstack port expects them in the workspace.
-
-Install and authenticate the selected agent for the same user:
+Install and authenticate the selected agent and `gh` CLI for `issue-sync`:
 
 ```bash
 sudo -u issue-sync -i dsh plugin --profile headless add @paipaipai666/dsh-pstack@latest
@@ -158,22 +241,26 @@ sudo -u issue-sync -i magpie dsh workbuddy/deepseek-v4.1-flash
 sudo -u issue-sync -i gh auth login --hostname github.com --with-token < /etc/issue-autosync.token
 ```
 
-For Pi, install it globally and authenticate a provider with `pi auth` or `--api-key` in `AUTOSYNC_PI_ARGS`:
+For Pi, install it globally and authenticate a provider with `pi auth` or `--api-key` in `AUTOSYNC_PI_ARGS` / `pi_args`:
 
 ```bash
 sudo npm install -g --ignore-scripts @earendil-works/pi-coding-agent
 sudo -u issue-sync -i pi auth login
 ```
 
-Create `/etc/issue-autosync.env` with the non-secret settings, set its mode to `0600`, and give it to the worker user so the manual dry-run below can read it. Put `GH_TOKEN` in the environment file only if the worker should use it instead of the user's `gh` login.
+Create `/etc/issue-autosync.env` (and `/etc/issue-autosync.jsonc` for multi-repo setups) with mode `0600` owned by `issue-sync`:
 
 ```bash
-sudo install -m 0600 /dev/null /etc/issue-autosync.env
+sudo install -m 0600 -o issue-sync -g issue-sync /dev/null /etc/issue-autosync.env
 sudo editor /etc/issue-autosync.env
-sudo chown issue-sync:issue-sync /etc/issue-autosync.env
+sudo cp configs/issue-autosync.example.jsonc /etc/issue-autosync.jsonc
+sudo chown issue-sync:issue-sync /etc/issue-autosync.jsonc
+sudo chmod 0600 /etc/issue-autosync.jsonc
 ```
 
-Install the binary and units:
+Set `AUTOSYNC_CONFIG=/etc/issue-autosync.jsonc` inside `/etc/issue-autosync.env`.
+
+Install the binary and systemd units:
 
 ```bash
 sudo install -m 0755 bin/issue-autosync-linux-amd64 /usr/local/bin/issue-autosync
@@ -193,7 +280,8 @@ sudo -u issue-sync bash -lc 'set -a; . /etc/issue-autosync.env; set +a; /usr/loc
 
 - The worker never runs `git push --force`.
 - The worker never merges a pull request.
-- The worker never edits `fork/main`.
-- A failing run adds `auto-sync-failed` and posts the error tail to the issue.
-- A decision request adds `needs-human` and stops without creating a PR.
-- Full `vp run ci` remains a GitHub Actions responsibility. The VPS runs the lighter local checks.
+- The worker never edits the configured `base_branch`.
+- Agents execute with stripped GitHub/SSH credentials and no `.git` directory write access.
+- A failing run adds `auto-sync-failed`, posts the error tail to the issue, and cleans up the temporary worktree.
+- A decision request adds `needs-human`, stops without creating a PR, and preserves the worktree for resume.
+- Full `vp run ci` remains a GitHub Actions responsibility for `dsh-pstack`. The VPS runs the lighter configured checks.

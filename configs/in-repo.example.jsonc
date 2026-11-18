@@ -1,0 +1,29 @@
+{
+  // Place at .github/issue-autosync.jsonc inside a target repository to customize project checks.
+  // Security boundaries (agent credentials, timeouts, author permissions) stay server-controlled.
+  "read_files": [
+    "AGENTS.md",
+    "CONTRIBUTING.md"
+  ],
+  "setup_commands": [
+    "pnpm install --frozen-lockfile --ignore-scripts"
+  ],
+  "verify_commands": [
+    "go vet ./...",
+    "go test ./..."
+  ],
+  "forbidden_paths": [
+    "deploy/secrets/"
+  ],
+  "profiles": {
+    "general": {
+      "instructions": [
+        "1. Reproduce the issue with a failing test before editing production code.",
+        "2. Keep the diff focused and update documentation when behavior changes."
+      ],
+      "review_instructions": [
+        "Verify all new exported functions have concise Go docstrings."
+      ]
+    }
+  }
+}
