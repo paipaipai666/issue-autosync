@@ -81,7 +81,7 @@ var defaultPstackInstructions = []string{
 	"3. Regenerate the pstack tree with `pnpm exec vp run generate`.",
 	"4. Update port/patches, port/overrides, and port/dsh.md only where the upstream changes require it.",
 	"5. Refresh the compatibility tables with `pnpm exec vpx port/release-compatibility.ts`.",
-	"6. Update package.json version and CHANGELOG.md when the sync warrants a release.",
+	"6. Always bump package.json to a version greater than the base branch version and add a matching CHANGELOG.md section; the repository CI rejects auto PRs without a version bump.",
 	"7. Run `pnpm exec vp check`, `pnpm exec vp test`, and `pnpm exec vp run generate:check`.",
 }
 
