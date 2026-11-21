@@ -109,6 +109,15 @@ func BuiltinProfiles() map[string]ProfileConfig {
 				"6. Always bump package.json to a version greater than the base branch version and add a matching CHANGELOG.md section; the repository CI rejects auto PRs without a version bump.",
 				"7. Run `pnpm exec vp check`, `pnpm exec vp test`, and `pnpm exec vp run generate:check`.",
 			},
+			ReviewInstructions: []string{
+				"Verify that every generated production script under pstack/skills/*/scripts is represented in the matching runtime/skills/*/scripts source; `node scripts/check-runtime-overrides.mjs` must pass.",
+				"Verify that package.json, pstack/plugin.json, CHANGELOG.md, both README compatibility tables, and the audit baseline all agree with the target pstack version.",
+			},
+			VerifyCommands: []string{
+				"pnpm exec vp run generate:check",
+				"node scripts/check-runtime-overrides.mjs",
+				"pnpm exec vp test",
+			},
 			ForbiddenPaths:    []string{".github/workflows/"},
 			MaxFileSizeBytes:  defaultMaxFileSizeBytes,
 			RunReview:         boolPtr(true),

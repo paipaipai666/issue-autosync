@@ -105,9 +105,10 @@ func TestGeneralPrompts(t *testing.T) {
 		BaseBranch:         "main",
 		IssueNumber:        42,
 		IssueTitle:         "Fix nil pointer",
+		ReadFiles:          []string{"port/AGENTS.md"},
 		ReviewInstructions: []string{"Verify all error messages start lowercase."},
 	})
-	if !strings.Contains(rev, "origin/main") || !strings.Contains(rev, "Verify all error messages start lowercase.") {
+	if !strings.Contains(rev, "origin/main") || !strings.Contains(rev, "port/AGENTS.md") || !strings.Contains(rev, "Verify all error messages start lowercase.") {
 		t.Fatalf("general BuildReview missing content:\n%s", rev)
 	}
 

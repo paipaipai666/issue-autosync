@@ -9,6 +9,28 @@ import (
 	"time"
 )
 
+func TestPstackSyncProfileHasReviewInstructionsAndVerifyCommands(t *testing.T) {
+	profile := BuiltinProfiles()["pstack-sync"]
+	if len(profile.ReviewInstructions) == 0 {
+		t.Fatal("pstack-sync ReviewInstructions is empty")
+	}
+	if len(profile.VerifyCommands) == 0 {
+		t.Fatal("pstack-sync VerifyCommands is empty")
+	}
+	for _, want := range []string{"runtime/", "pstack/plugin.json", "CHANGELOG.md", "README"} {
+		found := false
+		for _, instruction := range profile.ReviewInstructions {
+			if strings.Contains(instruction, want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("pstack-sync ReviewInstructions missing %q: %#v", want, profile.ReviewInstructions)
+		}
+	}
+}
+
 func TestLoadFromEnvDefaults(t *testing.T) {
 	cfg, err := LoadFromEnv(func(string) string { return "" })
 	if err != nil {

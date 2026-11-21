@@ -280,6 +280,17 @@ func BuildReview(opts TaskPromptOptions) string {
 		fmt.Sprintf("Start with `git status --short` and `git diff --stat origin/%s`.", base),
 	)
 
+	readFiles := opts.ReadFiles
+	if isVersionSync(opts.Mode) && len(readFiles) == 0 {
+		readFiles = defaultPstackReadFiles
+	}
+	if len(readFiles) > 0 {
+		lines = append(lines, "", "Before reviewing, read these repository guidelines if present and follow them:")
+		for _, path := range readFiles {
+			lines = append(lines, "- "+path)
+		}
+	}
+
 	if isVersionSync(opts.Mode) {
 		lines = append(lines,
 			"Review the changed files as a skeptical maintainer. Look for real defects, missing tests, generated-file drift, and stale documentation or version references that the implementation forgot.",
