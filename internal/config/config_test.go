@@ -17,6 +17,9 @@ func TestPstackSyncProfileHasReviewInstructionsAndVerifyCommands(t *testing.T) {
 	if len(profile.VerifyCommands) == 0 {
 		t.Fatal("pstack-sync VerifyCommands is empty")
 	}
+	if !reflect.DeepEqual(profile.VerifyCommands, []string{"pnpm run vps:check"}) {
+		t.Fatalf("pstack-sync VerifyCommands = %#v, want vps:check", profile.VerifyCommands)
+	}
 	for _, want := range []string{"runtime/", "pstack/plugin.json", "CHANGELOG.md", "README"} {
 		found := false
 		for _, instruction := range profile.ReviewInstructions {

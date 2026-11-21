@@ -82,7 +82,7 @@ var defaultPstackInstructions = []string{
 	"4. Update port/patches, port/overrides, and port/dsh.md only where the upstream changes require it.",
 	"5. Refresh the compatibility tables with `pnpm exec vpx port/release-compatibility.ts`.",
 	"6. Always bump package.json to a version greater than the base branch version and add a matching CHANGELOG.md section; the repository CI rejects auto PRs without a version bump.",
-	"7. Run `pnpm exec vp check`, `pnpm exec vp test`, and `pnpm exec vp run generate:check`.",
+	"7. Run `pnpm run vps:check` for the VPS-safe gate; do not run `pnpm exec vp check` on this host, because the full lint gate runs in GitHub Actions.",
 }
 
 // Initial builds the legacy pstack initial prompt.
