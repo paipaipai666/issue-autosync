@@ -23,6 +23,7 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/notify"
 	"github.com/paipaipai666/issue-autosync/internal/prompt"
 	"github.com/paipaipai666/issue-autosync/internal/sandbox"
+	"github.com/paipaipai666/issue-autosync/internal/tasklog"
 	"github.com/paipaipai666/issue-autosync/internal/version"
 	"github.com/paipaipai666/issue-autosync/internal/workspace"
 )
@@ -625,6 +626,12 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 
 	if profile.ShouldRunReview() {
 		progress.Advance(ctx, "独立代码审查")
+		taskReport, reportErr := tasklog.Aggregate(filepath.Join(worker.Config.LogDir, "task-logs"), 20)
+		if reportErr != nil {
+			logger.Printf("warning: aggregate task logs for review: %v", reportErr)
+		} else {
+			promptOpts.TaskLogReport = taskReport.Summary()
+		}
 		reviewPrompt := prompt.BuildReview(promptOpts)
 		logger.Printf("running review for %s issue #%d", target.Repo, issue.Number)
 		reviewResult, reviewErr := runner.Run(ctx, reviewPrompt, "", execx.Options{

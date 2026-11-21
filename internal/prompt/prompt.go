@@ -65,6 +65,7 @@ type TaskPromptOptions struct {
 	Answers            string
 	VerifyFailure      string
 	Agent              string
+	TaskLogReport      string
 }
 
 var defaultPstackReadFiles = []string{
@@ -291,6 +292,14 @@ func BuildReview(opts TaskPromptOptions) string {
 		}
 	}
 
+	if report := strings.TrimSpace(opts.TaskLogReport); report != "" {
+		lines = append(lines,
+			"",
+			"Recent task-log signal summary. Treat repeated environment or tooling limitations as known VPS constraints, not as code defects:",
+			report,
+		)
+	}
+
 	if isVersionSync(opts.Mode) {
 		lines = append(lines,
 			"Review the changed files as a skeptical maintainer. Look for real defects, missing tests, generated-file drift, and stale documentation or version references that the implementation forgot.",
@@ -411,7 +420,13 @@ func BuildTaskLog(opts TaskPromptOptions) string {
 		"Review what happened in this task. Write `.dsh-task-log.md` at the repository root only if there is something worth recording for maintainers.",
 		"Record blockers, skills or plugins that did not work, better approaches found only after implementation, harness problems, and other issues that would help the next maintainer.",
 		versionLine,
-		"Use these sections: `# Task log`, `## Environment`, `## Obstacles`, `## Better approaches`, `## Harness`.",
+		"Use these sections: `# Task log`, `## Environment`, `## Obstacles`, `## Better approaches`, `## Harness`, `## Findings`.",
+		"For every recurring or actionable problem, add a `### <short title>` block under `## Findings` with exactly these fields:",
+		"- `Category:` one of `environment`, `tooling`, `spec`, `code`.",
+		"- `Command:` the command that triggered the problem, or `none`.",
+		"- `Exit:` the exit code or key error, or `none`.",
+		"- `Workaround:` what actually unblocked the task, or `none`.",
+		"- `Owner:` one of `repo`, `vps`, `upstream`.",
 		"If there is nothing worth recording, do not create the file.",
 		"",
 		"Do not modify any file other than `.dsh-task-log.md`. Do not run git commands.",

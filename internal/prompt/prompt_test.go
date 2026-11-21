@@ -51,7 +51,7 @@ func TestReviewIsSeparate(t *testing.T) {
 
 func TestTaskLogIsSeparate(t *testing.T) {
 	got := TaskLog(TaskLogOptions{IssueNumber: 3, Current: "1.0.0", Latest: "1.0.1"})
-	for _, fragment := range []string{"maintainer task log", ".dsh-task-log.md", "## Environment", "## Obstacles", "## Better approaches", "## Harness"} {
+	for _, fragment := range []string{"maintainer task log", ".dsh-task-log.md", "## Environment", "## Obstacles", "## Better approaches", "## Harness", "## Findings", "Category:", "Owner:"} {
 		if !strings.Contains(got, fragment) {
 			t.Fatalf("task-log prompt missing %q:\n%s", fragment, got)
 		}
@@ -107,8 +107,9 @@ func TestGeneralPrompts(t *testing.T) {
 		IssueTitle:         "Fix nil pointer",
 		ReadFiles:          []string{"port/AGENTS.md"},
 		ReviewInstructions: []string{"Verify all error messages start lowercase."},
+		TaskLogReport:      "task-log report: 2 logs, 1 finding, 1 signature\n- [environment] pnpm exec vp check (exit 134) x2",
 	})
-	if !strings.Contains(rev, "origin/main") || !strings.Contains(rev, "port/AGENTS.md") || !strings.Contains(rev, "Verify all error messages start lowercase.") {
+	if !strings.Contains(rev, "origin/main") || !strings.Contains(rev, "port/AGENTS.md") || !strings.Contains(rev, "Verify all error messages start lowercase.") || !strings.Contains(rev, "task-log report") || !strings.Contains(rev, "exit 134") {
 		t.Fatalf("general BuildReview missing content:\n%s", rev)
 	}
 
@@ -128,7 +129,7 @@ func TestGeneralPrompts(t *testing.T) {
 		IssueTitle:  "Fix nil pointer",
 		Agent:       "pi",
 	})
-	if !strings.Contains(tlog, "pi --version") || !strings.Contains(tlog, "## Harness") {
+	if !strings.Contains(tlog, "pi --version") || !strings.Contains(tlog, "## Harness") || !strings.Contains(tlog, "## Findings") || !strings.Contains(tlog, "Category:") {
 		t.Fatalf("general BuildTaskLog missing content:\n%s", tlog)
 	}
 }

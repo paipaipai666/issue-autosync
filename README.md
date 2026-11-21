@@ -96,7 +96,14 @@ The worker posts the questions to the issue and adds `needs-human`, keeping the 
 
 ## Task logs
 
-A separate agent task-log pass runs after implementation, review, and verification complete, writing `.dsh-task-log.md` only when there is something worth recording for maintainers. The worker moves non-empty logs to `log_dir/task-logs/` with mode `0600` and removes the workspace copy so they are never committed or uploaded to GitHub.
+A separate agent task-log pass runs after implementation, review, and verification complete, writing `.dsh-task-log.md` only when there is something worth recording for maintainers. Each actionable item goes under `## Findings` with `Category`, `Command`, `Exit`, `Workaround`, and `Owner` fields. The worker moves non-empty logs to `log_dir/task-logs/` with mode `0600` and removes the workspace copy so they are never committed or uploaded to GitHub.
+
+Aggregate recurring signals across recent task logs:
+
+```bash
+issue-autosync task-log-report --limit 20
+issue-autosync task-log-report --log-dir /var/log/issue-autosync --limit 50
+```
 
 ## CLI usage
 
@@ -113,6 +120,9 @@ issue-autosync --config /etc/issue-autosync.jsonc --dry-run
 # Run preflight environment & connectivity diagnostics (optionally test notifications)
 issue-autosync doctor --config /etc/issue-autosync.jsonc
 issue-autosync doctor --config /etc/issue-autosync.jsonc --notify-test
+
+# Aggregate recurring findings from recent task logs
+issue-autosync task-log-report --config /etc/issue-autosync.jsonc --limit 20
 
 # Process a single issue directly (useful for testing or manual runs)
 issue-autosync --config /etc/issue-autosync.jsonc --repo owner/repo --issue 42

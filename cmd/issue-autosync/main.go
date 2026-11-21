@@ -7,12 +7,14 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
 	"github.com/paipaipai666/issue-autosync/internal/config"
 	"github.com/paipaipai666/issue-autosync/internal/doctor"
 	"github.com/paipaipai666/issue-autosync/internal/server"
+	"github.com/paipaipai666/issue-autosync/internal/tasklog"
 	"github.com/paipaipai666/issue-autosync/internal/worker"
 )
 
@@ -35,6 +37,8 @@ func main() {
 	dryRun := fs.Bool("dry-run", false, "print pending work without changing labels or branches")
 	notifyTest := fs.Bool("notify-test", false, "send a test notification during doctor preflight check")
 	showVersion := fs.Bool("version", false, "print the version and exit")
+	logDir := fs.String("log-dir", "", "task-log directory override for task-log-report")
+	logLimit := fs.Int("limit", 20, "maximum number of recent task logs to aggregate")
 	_ = fs.Parse(args)
 
 	if subcommand == "" && fs.NArg() > 0 {
@@ -47,9 +51,9 @@ func main() {
 	}
 
 	switch subcommand {
-	case "", "run", "serve", "doctor":
+	case "", "run", "serve", "doctor", "task-log-report":
 	default:
-		log.Fatalf("unknown command %q (supported: run, serve, doctor)", subcommand)
+		log.Fatalf("unknown command %q (supported: run, serve, doctor, task-log-report)", subcommand)
 	}
 
 	cfg, err := config.LoadWithPath(*configPath)
@@ -61,6 +65,19 @@ func main() {
 	}
 	if strings.TrimSpace(*listenAddr) != "" {
 		cfg.Server.Listen = strings.TrimSpace(*listenAddr)
+	}
+
+	if subcommand == "task-log-report" {
+		dir := cfg.LogDir
+		if strings.TrimSpace(*logDir) != "" {
+			dir = strings.TrimSpace(*logDir)
+		}
+		report, err := tasklog.Aggregate(filepath.Join(dir, "task-logs"), *logLimit)
+		if err != nil {
+			log.Fatalf("task-log-report: %v", err)
+		}
+		fmt.Println(report.Render())
+		return
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
