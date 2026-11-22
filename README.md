@@ -239,6 +239,15 @@ Quote values that contain spaces, for example `AUTOSYNC_PI_ARGS='--provider magp
 
 The worker is meant to run as a dedicated user, not root.
 
+Build the Linux binary with `make linux`, which sets `GOOS=linux GOARCH=amd64 CGO_ENABLED=0`.
+A plain `go build -o bin/issue-autosync-linux-amd64` on Windows or macOS produces a host binary
+with a misleading name; installing it makes every run fail with `cannot execute binary file: Exec
+format error`. Confirm the upload before swapping it in:
+
+```bash
+file /tmp/issue-autosync && sha256sum /tmp/issue-autosync
+```
+
 ```bash
 sudo useradd --system --create-home --shell /bin/bash issue-sync
 sudo install -d -o issue-sync -g issue-sync /srv/issue-autosync /var/log/issue-autosync
