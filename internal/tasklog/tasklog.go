@@ -283,6 +283,18 @@ func appendUnique(values []string, value string) []string {
 	return append(values, value)
 }
 
+// MaxRepeats returns the highest repeat count across signatures, so callers can
+// tell a one-off hiccup from a failure that keeps coming back.
+func (r Report) MaxRepeats() int {
+	max := 0
+	for _, group := range r.Groups {
+		if group.Count > max {
+			max = group.Count
+		}
+	}
+	return max
+}
+
 // Summary renders a compact report suitable for a review prompt.
 func (r Report) Summary() string {
 	if len(r.Groups) == 0 {

@@ -44,7 +44,9 @@ When `allow_in_repo_config` is `true` (the default), a target repository may inc
 - **Draft PR review feedback loop**: watches `pull_request_review`, `pull_request_review_comment`, and open PR `issue_comment` events (plus sweep reconciliation) from repo maintainers, checks out the PR branch, applies fixes, re-runs review/verify gates, pushes updates, and marks handled with `<!-- dsh-pr-handled -->` (rejecting forks and skipping worker comments to prevent loops).
 - **Live progress comment**: creates a single `<!-- dsh-progress -->` comment on each processed issue and edits it in-place (`PATCH`) across preparation, implementation, review, verification, and completion stages (`progress_comment`, enabled by default).
 - **Host lock (`flock` / `LockFileEx`)**: prevents overlapping cron/timer or manual invocations from racing on the host.
-- **Post-review verification gate + self-healing**: if `verify_commands` fail after implementation and review, the worker feeds the failure output back to the agent for up to `verify_max_retries` (default `1`) repair rounds before failing.
+- **Post-review verification gate + self-healing**: verification now runs **before** the review pass, and the recorded exit code and output of every `verify_commands` entry are handed to the reviewer as evidence to audit. If the gate fails, the worker feeds the failure output back to the agent for up to `verify_max_retries` (default `1`) repair rounds before failing. When the review edits files, the gate is re-run so the evidence never describes a tree that no longer exists.
+- **Remote check polling with one repair round**: after pushing a branch, the worker polls GitHub Actions check runs (`ci_wait_timeout`, default `20m`; `ci_poll_interval`, default `20s`) because the VPS host cannot run the full lint gate. A failed run feeds `gh run view --log-failed` back to the agent for exactly one repair round; if checks still fail, the draft PR is still created but the issue moves to `needs-human` instead of `done`. Disable per profile with `poll_ci: false`.
+- **Verification evidence in the draft PR body**: the PR quotes each recorded command, its exit code, and its output instead of a bare "gate passed" line, so a reviewer can see what actually ran.
 - **Pre-commit guardrails**: strips control files (`.dsh-decision.json`, `.dsh-task-log.md`, `.dsh-report.md`), rejects edits under `forbidden_paths` (defaults to `.github/workflows/`), and blocks oversized files (`max_file_size_bytes`, default 5 MiB).
 - **Graceful shutdown & orphan recovery**: on `SIGTERM`, failure reporting uses `context.WithoutCancel` with a bounded timeout so issues do not get stuck in `auto-sync-running`; stale running issues exceeding `stale_running_timeout` are automatically recovered on the next sweep.
 - **Transient network backoff**: `gh` API calls and remote `git` operations (`clone`, `fetch`, `submodule update`, `push`) automatically retry temporary 5xx, rate-limit, and connection reset failures with exponential backoff.
@@ -104,6 +106,10 @@ Aggregate recurring signals across recent task logs:
 issue-autosync task-log-report --limit 20
 issue-autosync task-log-report --log-dir /var/log/issue-autosync --limit 50
 ```
+
+The same aggregate is injected into every review prompt. When one signature has repeated (`x2` or
+more), the review is told to turn it into a gate or escalate with the decision file; passing
+silently is not an option, because a repeat means the environment is the defect.
 
 ## CLI usage
 

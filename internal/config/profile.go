@@ -33,6 +33,7 @@ type ProfileConfig struct {
 	MaxFileSizeBytes         int64
 	RunReview                *bool
 	RunTaskLog               *bool
+	PollCI                   *bool
 	CloseIssueOnMerge        *bool
 	AllowPRFeedback          *bool
 	Agent                    string
@@ -54,6 +55,14 @@ func (p ProfileConfig) ShouldRunTaskLog() bool {
 		return true
 	}
 	return *p.RunTaskLog
+}
+
+// ShouldPollCI reports whether the worker waits for remote checks after pushing a branch.
+func (p ProfileConfig) ShouldPollCI() bool {
+	if p.PollCI == nil {
+		return p.Mode != ProfileModeInvestigate
+	}
+	return *p.PollCI
 }
 
 // ShouldCloseIssueOnMerge reports whether draft PR bodies should include "Closes #<N>".
@@ -98,6 +107,7 @@ func BuiltinProfiles() map[string]ProfileConfig {
 				"docs/architecture.md",
 				"docs/glossary.md",
 				"docs/decisions/AGENTS.md",
+				"docs/fork/FEATURE-MAP.md",
 				"port/AGENTS.md",
 			},
 			Instructions: []string{
@@ -108,11 +118,15 @@ func BuiltinProfiles() map[string]ProfileConfig {
 				"5. Refresh the compatibility tables with `pnpm exec vpx port/release-compatibility.ts`.",
 				"6. Always bump package.json to a version greater than the base branch version and add a matching CHANGELOG.md section; the repository CI rejects auto PRs without a version bump.",
 				"7. Run `pnpm run vps:check` for the VPS-safe gate. Do not run `pnpm exec vp check` on this host; that full lint gate runs in GitHub Actions.",
+				"8. Do not add prose comments to source files. CI rejects them via `node scripts/check-comments.mjs`; the reason belongs in the commit message, CHANGELOG.md, or docs/fork.",
+				"9. Record every command you ran and its real outcome; the draft PR body quotes the recorded evidence instead of a bare pass claim.",
 			},
 			ReviewInstructions: []string{
 				"Verify that every generated production script under pstack/skills/*/scripts is represented in the matching runtime/skills/*/scripts source; `node scripts/check-runtime-overrides.mjs` must pass.",
 				"Verify that package.json, pstack/plugin.json, CHANGELOG.md, both README compatibility tables, and the audit baseline all agree with the target pstack version.",
 				"Do not treat the absence of `vp check` on the VPS as a code failure; `vps:check` is the authoritative local gate and GitHub Actions runs the full lint.",
+				"Reject any added prose comment in a source file: it must become a commit message, a CHANGELOG line, or a docs/fork note.",
+				"Audit the recorded verification evidence rather than trusting it: a changed file that no recorded command exercises is an unverified change and must be reported as a gap.",
 			},
 			VerifyCommands: []string{
 				"pnpm run vps:check",

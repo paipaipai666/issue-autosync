@@ -2,6 +2,8 @@ package worker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +43,8 @@ type RepoGitHub interface {
 	UpdateComment(ctx context.Context, commentID int64, body string) error
 	FindDraftPR(ctx context.Context, head string) (*gh.PullRequest, error)
 	CreateDraftPR(ctx context.Context, base, head, title, body string) (gh.PullRequest, error)
+	CheckRuns(ctx context.Context, ref string) ([]gh.CheckRun, error)
+	FailedRunLog(ctx context.Context, branch string, maxLines int) string
 	ListOpenPRs(ctx context.Context) ([]gh.PullRequest, error)
 	ViewPR(ctx context.Context, number int) (gh.PullRequest, error)
 	PRReviews(ctx context.Context, number int) ([]gh.PRReview, error)
@@ -624,6 +628,44 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
 	}
 
+	var evidence []prompt.VerificationRecord
+	if len(profile.VerifyCommands) > 0 {
+		progress.Advance(ctx, "确定性验证门禁")
+		records, gateErr := worker.runVerifyGate(ctx, wtDir, profile.VerifyCommands, agentEnv, reviewTimeout, logger)
+		evidence = records
+		for attempt := 0; gateErr != nil; attempt++ {
+			if attempt >= worker.Config.VerifyMaxRetries {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "本地验证门禁未通过。", gateErr, logger)
+			}
+			logger.Printf("verification failed for %s issue #%d (attempt %d/%d), invoking self-heal fix", target.Repo, issue.Number, attempt+1, worker.Config.VerifyMaxRetries)
+			promptOpts.VerifyFailure = execx.Tail(gateErr.Error(), 120)
+			fixPrompt := prompt.BuildVerifyFix(promptOpts)
+			fixResult, fixErr := runner.Run(ctx, fixPrompt, "", execx.Options{
+				Dir:     wtDir,
+				Env:     agentEnv,
+				Timeout: reviewTimeout,
+				Stream:  logger.Writer(),
+			})
+			logAgentTails("verify-fix", fixResult, logger)
+			if fixErr != nil {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "验证自愈修复执行失败。", fixErr, logger)
+			}
+			if paused, pauseErr := worker.handleDecisionIfPresent(ctx, target, ghClient, issue, profileName, progress, decisionPath, logger); pauseErr != nil {
+				return pauseErr
+			} else if paused {
+				return nil
+			}
+			if fixResult.ExitCode != 0 {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "验证自愈修复没有成功完成。", fmt.Errorf("exit code %d", fixResult.ExitCode), logger)
+			}
+			if diffOK, diffOutput := worker.Workspace.DiffCheckIn(ctx, wtDir); !diffOK {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "修复后工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
+			}
+			records, gateErr = worker.runVerifyGate(ctx, wtDir, profile.VerifyCommands, agentEnv, reviewTimeout, logger)
+			evidence = records
+		}
+	}
+
 	if profile.ShouldRunReview() {
 		progress.Advance(ctx, "独立代码审查")
 		taskReport, reportErr := tasklog.Aggregate(filepath.Join(worker.Config.LogDir, "task-logs"), 20)
@@ -631,7 +673,10 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 			logger.Printf("warning: aggregate task logs for review: %v", reportErr)
 		} else {
 			promptOpts.TaskLogReport = taskReport.Summary()
+			promptOpts.TaskLogRepeated = taskReport.MaxRepeats()
 		}
+		promptOpts.Verification = evidence
+		digestBefore := worker.treeDigest(wtDir)
 		reviewPrompt := prompt.BuildReview(promptOpts)
 		logger.Printf("running review for %s issue #%d", target.Repo, issue.Number)
 		reviewResult, reviewErr := runner.Run(ctx, reviewPrompt, "", execx.Options{
@@ -655,41 +700,12 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		if diffOK, diffOutput := worker.Workspace.DiffCheckIn(ctx, wtDir); !diffOK {
 			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "代码审查后工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
 		}
-	}
-
-	if len(profile.VerifyCommands) > 0 {
-		progress.Advance(ctx, "确定性验证门禁")
-		for attempt := 0; ; attempt++ {
-			verifyErr := worker.runShellCommands(ctx, wtDir, "verify", profile.VerifyCommands, agentEnv, reviewTimeout, logger)
-			if verifyErr == nil {
-				break
-			}
-			if attempt >= worker.Config.VerifyMaxRetries {
-				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "本地验证门禁未通过。", verifyErr, logger)
-			}
-			logger.Printf("verification failed for %s issue #%d (attempt %d/%d), invoking self-heal fix", target.Repo, issue.Number, attempt+1, worker.Config.VerifyMaxRetries)
-			promptOpts.VerifyFailure = execx.Tail(verifyErr.Error(), 120)
-			fixPrompt := prompt.BuildVerifyFix(promptOpts)
-			fixResult, fixErr := runner.Run(ctx, fixPrompt, "", execx.Options{
-				Dir:     wtDir,
-				Env:     agentEnv,
-				Timeout: reviewTimeout,
-				Stream:  logger.Writer(),
-			})
-			logAgentTails("verify-fix", fixResult, logger)
-			if fixErr != nil {
-				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "验证自愈修复执行失败。", fixErr, logger)
-			}
-			if paused, pauseErr := worker.handleDecisionIfPresent(ctx, target, ghClient, issue, profileName, progress, decisionPath, logger); pauseErr != nil {
-				return pauseErr
-			} else if paused {
-				return nil
-			}
-			if fixResult.ExitCode != 0 {
-				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "验证自愈修复没有成功完成。", fmt.Errorf("exit code %d", fixResult.ExitCode), logger)
-			}
-			if diffOK, diffOutput := worker.Workspace.DiffCheckIn(ctx, wtDir); !diffOK {
-				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "修复后工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
+		if len(profile.VerifyCommands) > 0 && worker.treeDigest(wtDir) != digestBefore {
+			progress.Advance(ctx, "审查后复验")
+			records, gateErr := worker.runVerifyGate(ctx, wtDir, profile.VerifyCommands, agentEnv, reviewTimeout, logger)
+			evidence = records
+			if gateErr != nil {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "审查修改后验证门禁未通过。", gateErr, logger)
 			}
 		}
 	}
@@ -745,12 +761,81 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "推送分支失败。", err, logger)
 	}
 
-	pr, err := worker.ensureTargetDraftPR(ctx, target, ghClient, issue, meta, profile, wtDir, branch)
+	ciState := ""
+	if profile.ShouldPollCI() {
+		progress.Advance(ctx, "远端检查")
+		conclusion, failureLog := worker.waitForCI(ctx, ghClient, branch, logger)
+		evidence = append(evidence, prompt.VerificationRecord{
+			Command:  fmt.Sprintf("GitHub Actions checks on %s", branch),
+			ExitCode: conclusionExitCode(conclusion),
+			Output:   strings.TrimSpace(conclusion + "\n" + failureLog),
+		})
+		if conclusion == "failure" {
+			logger.Printf("remote checks failed for %s issue #%d, running one repair round", target.Repo, issue.Number)
+			progress.Advance(ctx, "远端检查修复")
+			promptOpts.CIFailure = failureLog
+			repairPrompt := prompt.BuildCIRepair(promptOpts)
+			repairResult, repairErr := runner.Run(ctx, repairPrompt, "", execx.Options{
+				Dir:     wtDir,
+				Env:     agentEnv,
+				Timeout: reviewTimeout,
+				Stream:  logger.Writer(),
+			})
+			logAgentTails("ci-repair", repairResult, logger)
+			if repairErr != nil {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "远端检查修复执行失败。", repairErr, logger)
+			}
+			if paused, pauseErr := worker.handleDecisionIfPresent(ctx, target, ghClient, issue, profileName, progress, decisionPath, logger); pauseErr != nil {
+				return pauseErr
+			} else if paused {
+				return nil
+			}
+			if repairResult.ExitCode != 0 {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "远端检查修复没有成功完成。", fmt.Errorf("exit code %d", repairResult.ExitCode), logger)
+			}
+			if len(profile.VerifyCommands) > 0 {
+				records, gateErr := worker.runVerifyGate(ctx, wtDir, profile.VerifyCommands, agentEnv, reviewTimeout, logger)
+				evidence = append(evidence, records...)
+				if gateErr != nil {
+					return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "远端检查修复后验证门禁未通过。", gateErr, logger)
+				}
+			}
+			changed, commitErr := worker.Workspace.ValidateAndCommitIn(ctx, wtDir, fmt.Sprintf("fix: repair remote checks for issue #%d", issue.Number), controlFiles, profile.ForbiddenPaths, profile.MaxFileSizeBytes)
+			if commitErr != nil {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "提交远端检查修复失败。", commitErr, logger)
+			}
+			if !changed {
+				logger.Printf("remote check repair produced no changes for %s issue #%d", target.Repo, issue.Number)
+			} else if pushErr := worker.Workspace.PushBranchIn(ctx, wtDir, branch); pushErr != nil {
+				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "推送远端检查修复失败。", pushErr, logger)
+			}
+			conclusion, failureLog = worker.waitForCI(ctx, ghClient, branch, logger)
+			evidence = append(evidence, prompt.VerificationRecord{
+				Command:  fmt.Sprintf("GitHub Actions checks on %s (after repair)", branch),
+				ExitCode: conclusionExitCode(conclusion),
+				Output:   strings.TrimSpace(conclusion + "\n" + failureLog),
+			})
+			ciState = conclusion
+		} else {
+			ciState = conclusion
+		}
+	}
+
+	pr, err := worker.ensureTargetDraftPR(ctx, target, ghClient, issue, meta, profile, wtDir, branch, evidence)
 	if err != nil {
 		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "创建草稿 PR 失败。", err, logger)
 	}
 	if pr.URL != "" {
 		worker.comment(ctx, ghClient, issue.Number, fmt.Sprintf("已创建草稿 PR: %s", pr.URL), logger)
+	}
+	if ciState != "" && ciState != "success" {
+		worker.comment(ctx, ghClient, issue.Number, fmt.Sprintf("草稿 PR 已创建，但远端检查结果为 %s。请人工确认后再合并。", ciState), logger)
+		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.NeedsHuman}, []string{target.Labels.Running, target.Labels.Done}, logger)
+		progress.Finish(ctx, "needs-human", fmt.Sprintf("远端检查结果 %s，需要人工确认", ciState))
+		if cleanupErr := worker.Workspace.CleanupWorktree(ctx, target, issue.Number); cleanupErr != nil {
+			logger.Printf("warning: cleanup worktree for %s issue #%d: %v", target.Repo, issue.Number, cleanupErr)
+		}
+		return nil
 	}
 	worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Done}, []string{target.Labels.Running}, logger)
 	progress.Finish(ctx, "done", fmt.Sprintf("已创建草稿 PR: %s", pr.URL))
@@ -1006,6 +1091,117 @@ func (worker *Worker) runShellCommands(ctx context.Context, dir, stage string, c
 	return nil
 }
 
+// runVerifyGate runs every verify command and keeps the observed result of each,
+// so the review pass and the pull request body can show what actually ran.
+func (worker *Worker) runVerifyGate(ctx context.Context, dir string, commands []string, env []string, timeout time.Duration, logger *logging.Logger) ([]prompt.VerificationRecord, error) {
+	records := make([]prompt.VerificationRecord, 0, len(commands))
+	var failures []string
+	for _, cmd := range commands {
+		trimmed := strings.TrimSpace(cmd)
+		if trimmed == "" {
+			continue
+		}
+		logger.Printf("running verify command: %s", trimmed)
+		result, err := worker.runShell(ctx, trimmed, execx.Options{
+			Dir:     dir,
+			Env:     env,
+			Timeout: timeout,
+			Stream:  logger.Writer(),
+		})
+		output := strings.TrimSpace(result.Stdout)
+		if output == "" {
+			output = strings.TrimSpace(result.Stderr)
+		}
+		records = append(records, prompt.VerificationRecord{Command: trimmed, ExitCode: result.ExitCode, Output: output})
+		if err != nil {
+			failures = append(failures, fmt.Sprintf("%s: %v\n%s", trimmed, err, execx.Tail(output, 40)))
+		}
+	}
+	if len(failures) > 0 {
+		return records, errors.New(strings.Join(failures, "\n"))
+	}
+	return records, nil
+}
+
+// treeDigest captures the working tree state so a review that edited files can be
+// told apart from one that only read them.
+func (worker *Worker) treeDigest(dir string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	var parts []string
+	for _, args := range [][]string{
+		{"status", "--porcelain=v1", "--untracked-files=all"},
+		{"diff", "--binary"},
+	} {
+		result, err := execx.RunOK(ctx, worker.Config.GitCommand, args, execx.Options{Dir: dir})
+		if err != nil {
+			continue
+		}
+		parts = append(parts, result.Stdout)
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return hex.EncodeToString(sum[:])
+}
+
+// waitForCI polls the checks attached to a branch and returns a short conclusion
+// plus the failed workflow log, so the caller can decide whether to repair.
+func (worker *Worker) waitForCI(ctx context.Context, ghClient RepoGitHub, ref string, logger *logging.Logger) (string, string) {
+	timeout := worker.Config.CIWaitTimeout
+	interval := worker.Config.CIPollInterval
+	if timeout <= 0 {
+		timeout = 20 * time.Minute
+	}
+	if interval <= 0 {
+		interval = 20 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		checks, err := ghClient.CheckRuns(ctx, ref)
+		if err != nil {
+			logger.Printf("warning: read checks for %s: %v", ref, err)
+		} else if len(checks) > 0 {
+			pending := false
+			failed := ""
+			for _, check := range checks {
+				if check.Status != "completed" {
+					pending = true
+					continue
+				}
+				switch check.Conclusion {
+				case "success", "neutral", "skipped":
+				default:
+					if failed == "" {
+						failed = check.Name
+					}
+				}
+			}
+			if !pending {
+				if failed == "" {
+					return "success", ""
+				}
+				logger.Printf("remote check failed for %s: %s", ref, failed)
+				return "failure", ghClient.FailedRunLog(ctx, ref, 80)
+			}
+		}
+		if time.Now().After(deadline) {
+			logger.Printf("warning: remote checks for %s did not settle within %s", ref, timeout)
+			return "timeout", ""
+		}
+		select {
+		case <-ctx.Done():
+			return "timeout", ""
+		case <-time.After(interval):
+		}
+	}
+}
+
+func conclusionExitCode(conclusion string) int {
+	if conclusion == "success" {
+		return 0
+	}
+	return 1
+}
+
 func (worker *Worker) collectMaintainerNotes(ctx context.Context, ghClient RepoGitHub, issueNumber int, resume bool, decisionAnswer string, logger *logging.Logger) []prompt.MaintainerNote {
 	comments, err := ghClient.Comments(ctx, issueNumber)
 	if err != nil {
@@ -1086,7 +1282,7 @@ func (worker *Worker) saveTaskLogFromDir(workDir, repo string, issueNumber int, 
 	}
 }
 
-func (worker *Worker) ensureTargetDraftPR(ctx context.Context, target config.RepoTarget, ghClient RepoGitHub, issue gh.Issue, meta metadata.IssueMetadata, profile config.ProfileConfig, wtDir, branch string) (gh.PullRequest, error) {
+func (worker *Worker) ensureTargetDraftPR(ctx context.Context, target config.RepoTarget, ghClient RepoGitHub, issue gh.Issue, meta metadata.IssueMetadata, profile config.ProfileConfig, wtDir, branch string, evidence []prompt.VerificationRecord) (gh.PullRequest, error) {
 	existing, err := ghClient.FindDraftPR(ctx, branch)
 	if err != nil {
 		return gh.PullRequest{}, err
@@ -1113,8 +1309,10 @@ func (worker *Worker) ensureTargetDraftPR(ctx context.Context, target config.Rep
 	if strings.TrimSpace(issue.URL) != "" {
 		fmt.Fprintf(&body, "- Issue: %s\n", issue.URL)
 	}
-	if len(profile.VerifyCommands) > 0 {
-		fmt.Fprintf(&body, "- Verification gate: passed (%d check(s))\n", len(profile.VerifyCommands))
+	if len(evidence) > 0 {
+		body.WriteString("\n" + prompt.RenderVerificationMarkdown(evidence, 25))
+	} else if len(profile.VerifyCommands) > 0 {
+		body.WriteString("\n- Verification: no command ran\n")
 	}
 	if profile.Mode == config.ProfileModeVersionSync && profile.UpstreamSubmodule != "" {
 		if summary := worker.Workspace.UpstreamSummaryIn(ctx, wtDir, profile.UpstreamSubmodule, target.BaseBranch); summary != "" {

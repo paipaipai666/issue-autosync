@@ -40,6 +40,13 @@ type MaintainerNote struct {
 	Body   string
 }
 
+// VerificationRecord is one deterministic gate command and the result the worker observed.
+type VerificationRecord struct {
+	Command  string
+	ExitCode int
+	Output   string
+}
+
 // TaskPromptOptions configures prompts for both general and version-sync task profiles.
 type TaskPromptOptions struct {
 	Mode               string
@@ -66,6 +73,9 @@ type TaskPromptOptions struct {
 	VerifyFailure      string
 	Agent              string
 	TaskLogReport      string
+	TaskLogRepeated    int
+	Verification       []VerificationRecord
+	CIFailure          string
 }
 
 var defaultPstackReadFiles = []string{
@@ -73,6 +83,7 @@ var defaultPstackReadFiles = []string{
 	"docs/architecture.md",
 	"docs/glossary.md",
 	"docs/decisions/AGENTS.md",
+	"docs/fork/FEATURE-MAP.md",
 	"port/AGENTS.md",
 }
 
@@ -84,6 +95,8 @@ var defaultPstackInstructions = []string{
 	"5. Refresh the compatibility tables with `pnpm exec vpx port/release-compatibility.ts`.",
 	"6. Always bump package.json to a version greater than the base branch version and add a matching CHANGELOG.md section; the repository CI rejects auto PRs without a version bump.",
 	"7. Run `pnpm run vps:check` for the VPS-safe gate; do not run `pnpm exec vp check` on this host, because the full lint gate runs in GitHub Actions.",
+	"8. Do not add prose comments to source files. CI rejects them via `node scripts/check-comments.mjs`, and the reason belongs in the commit message, CHANGELOG.md, or docs/fork.",
+	"9. Record every command you ran and its real outcome; the draft PR body quotes your recorded evidence instead of a bare pass claim.",
 }
 
 // Initial builds the legacy pstack initial prompt.
@@ -254,6 +267,72 @@ func BuildContinue(opts TaskPromptOptions) string {
 	return strings.Join(lines, "\n")
 }
 
+// RenderVerificationMarkdown renders recorded gate evidence as a pull-request section.
+func RenderVerificationMarkdown(records []VerificationRecord, maxLines int) string {
+	if len(records) == 0 {
+		return ""
+	}
+	perCommand := perCommandLines(len(records), maxLines)
+	var b strings.Builder
+	b.WriteString("## Verification\n\n")
+	for _, record := range records {
+		fmt.Fprintf(&b, "### `%s` — exit %d\n\n", record.Command, record.ExitCode)
+		output := strings.TrimSpace(record.Output)
+		if output == "" {
+			b.WriteString("_no output_\n\n")
+			continue
+		}
+		fmt.Fprintf(&b, "```text\n%s\n```\n\n", tailLines(output, perCommand))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func renderVerificationPrompt(records []VerificationRecord, maxLines int) string {
+	perCommand := perCommandLines(len(records), maxLines)
+	var b strings.Builder
+	for _, record := range records {
+		fmt.Fprintf(&b, "- `%s` exit %d", record.Command, record.ExitCode)
+		output := strings.TrimSpace(record.Output)
+		if output == "" {
+			b.WriteString(" (no output)\n")
+			continue
+		}
+		fmt.Fprintf(&b, "\n%s\n", indent(tailLines(output, perCommand), "    "))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func perCommandLines(records, maxLines int) int {
+	if records <= 0 || maxLines <= 0 {
+		return 8
+	}
+	perCommand := maxLines / records
+	if perCommand < 3 {
+		return 3
+	}
+	return perCommand
+}
+
+func indent(value, prefix string) string {
+	lines := strings.Split(value, "\n")
+	for index := range lines {
+		lines[index] = prefix + lines[index]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func tailLines(value string, lines int) string {
+	trimmed := strings.TrimRight(value, "\r\n")
+	if trimmed == "" || lines <= 0 {
+		return trimmed
+	}
+	parts := strings.Split(trimmed, "\n")
+	if len(parts) <= lines {
+		return trimmed
+	}
+	return strings.Join(parts[len(parts)-lines:], "\n")
+}
+
 // BuildReview constructs the independent code-review prompt run over uncommitted changes.
 func BuildReview(opts TaskPromptOptions) string {
 	base := strings.TrimSpace(opts.BaseBranch)
@@ -297,6 +376,23 @@ func BuildReview(opts TaskPromptOptions) string {
 			"",
 			"Recent task-log signal summary. Treat repeated environment or tooling limitations as known VPS constraints, not as code defects:",
 			report,
+		)
+	}
+
+	if opts.TaskLogRepeated >= 2 {
+		lines = append(lines,
+			"",
+			fmt.Sprintf("One task-log signature has now repeated %d times. Repetition means the environment is the defect and the task was only its symptom. Either add a gate that makes the failure impossible, or point at the existing gate that already covers it and explain why it did not fire. If neither is true, escalate with the decision file instead of passing silently.", opts.TaskLogRepeated),
+		)
+	}
+
+	if evidence := renderVerificationPrompt(opts.Verification, 24); evidence != "" {
+		lines = append(lines,
+			"",
+			"The worker already ran the deterministic gate and recorded this evidence. Treat it as a claim to audit, not as proof:",
+			evidence,
+			"Check that each recorded command actually covers the files you see changed. A changed file whose behavior no recorded gate exercises is an unverified change and must be reported as a gap.",
+			"The worker re-runs the gate after your edits, so never edit files to match stale evidence.",
 		)
 	}
 
@@ -373,6 +469,28 @@ func BuildPRFeedback(opts TaskPromptOptions) string {
 			lines = append(lines, "- `"+cmd+"`")
 		}
 	}
+	lines = append(lines, workingRulesWithDecision(opts.DecisionFile, isVersionSync(opts.Mode))...)
+	return strings.Join(lines, "\n")
+}
+
+// BuildCIRepair constructs the prompt for repairing a failing remote CI check on the pushed branch.
+func BuildCIRepair(opts TaskPromptOptions) string {
+	lines := []string{
+		"You are fixing a failing remote CI check on an automated pull request.",
+		"",
+	}
+	lines = append(lines, taskHeaderLines(opts)...)
+	lines = append(lines,
+		"",
+		"The worker pushed this branch and GitHub Actions reported a failure:",
+		"<ci_failure>",
+		strings.TrimSpace(opts.CIFailure),
+		"</ci_failure>",
+		"",
+		"Reproduce the failure with the cheapest command that exercises the same gate, fix the root cause in the working tree, and leave the changes uncommitted.",
+		"Some gates cannot run on this host, for example the full lint pass. When that is the case, fix the reported error directly instead of trying to run the whole gate locally.",
+		"Do not disable, skip, or weaken the failing check, and do not expand the task goal.",
+	)
 	lines = append(lines, workingRulesWithDecision(opts.DecisionFile, isVersionSync(opts.Mode))...)
 	return strings.Join(lines, "\n")
 }

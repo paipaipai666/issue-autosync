@@ -20,6 +20,8 @@ const (
 	defaultImplTimeout         = 2 * time.Hour
 	defaultReviewTimeout       = 30 * time.Minute
 	defaultTaskLogTimeout      = 10 * time.Minute
+	defaultCIWaitTimeout       = 20 * time.Minute
+	defaultCIPollInterval      = 20 * time.Second
 	defaultServerListen        = "127.0.0.1:8080"
 	defaultWebhookPath         = "/webhook/github"
 	defaultPollInterval        = 10 * time.Minute
@@ -130,6 +132,8 @@ type Config struct {
 	ImplTimeout         time.Duration
 	ReviewTimeout       time.Duration
 	TaskLogTimeout      time.Duration
+	CIWaitTimeout       time.Duration
+	CIPollInterval      time.Duration
 	PiCommand           string
 	PiArgs              []string
 	BranchPrefix        string
@@ -221,6 +225,15 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	piArgs, err := SplitArgs(getenv("AUTOSYNC_PI_ARGS"))
 	if err != nil {
 		return Config{}, fmt.Errorf("AUTOSYNC_PI_ARGS: %w", err)
+	}
+
+	ciWaitTimeout, err := parseDurationEnv(getenv, "AUTOSYNC_CI_WAIT_TIMEOUT", defaultCIWaitTimeout)
+	if err != nil {
+		return Config{}, err
+	}
+	ciPollInterval, err := parseDurationEnv(getenv, "AUTOSYNC_CI_POLL_INTERVAL", defaultCIPollInterval)
+	if err != nil {
+		return Config{}, err
 	}
 
 	baseBranch := value(getenv, "AUTOSYNC_BASE_BRANCH", "fork/main")
@@ -317,6 +330,8 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		ImplTimeout:         timeout,
 		ReviewTimeout:       reviewTimeout,
 		TaskLogTimeout:      defaultTaskLogTimeout,
+		CIWaitTimeout:       ciWaitTimeout,
+		CIPollInterval:      ciPollInterval,
 		PiCommand:           value(getenv, "AUTOSYNC_PI_COMMAND", "pi"),
 		PiArgs:              piArgs,
 		BranchPrefix:        branchPrefix,
@@ -410,6 +425,8 @@ type rawFileConfig struct {
 	ImplTimeout         string                      `json:"impl_timeout"`
 	ReviewTimeout       string                      `json:"review_timeout"`
 	TaskLogTimeout      string                      `json:"task_log_timeout"`
+	CIWaitTimeout       string                      `json:"ci_wait_timeout"`
+	CIPollInterval      string                      `json:"ci_poll_interval"`
 	PiCommand           string                      `json:"pi_command"`
 	PiArgs              []string                    `json:"pi_args"`
 	DecisionFile        string                      `json:"decision_file"`
@@ -469,6 +486,7 @@ type rawProfileConfig struct {
 	MaxFileSizeBytes         int64    `json:"max_file_size_bytes"`
 	RunReview                *bool    `json:"run_review"`
 	RunTaskLog               *bool    `json:"run_task_log"`
+	PollCI                   *bool    `json:"poll_ci"`
 	CloseIssueOnMerge        *bool    `json:"close_issue_on_merge"`
 	AllowPRFeedback          *bool    `json:"allow_pr_feedback"`
 	Agent                    string   `json:"agent"`
@@ -540,6 +558,14 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	taskLogTimeout, err := parsePositiveDuration("task_log_timeout", raw.TaskLogTimeout, defaultTaskLogTimeout)
+	if err != nil {
+		return Config{}, err
+	}
+	ciWaitTimeout, err := parsePositiveDuration("ci_wait_timeout", raw.CIWaitTimeout, defaultCIWaitTimeout)
+	if err != nil {
+		return Config{}, err
+	}
+	ciPollInterval, err := parsePositiveDuration("ci_poll_interval", raw.CIPollInterval, defaultCIPollInterval)
 	if err != nil {
 		return Config{}, err
 	}
@@ -667,6 +693,8 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 		ImplTimeout:         implTimeout,
 		ReviewTimeout:       reviewTimeout,
 		TaskLogTimeout:      taskLogTimeout,
+		CIWaitTimeout:       ciWaitTimeout,
+		CIPollInterval:      ciPollInterval,
 		PiCommand:           fallbackString(raw.PiCommand, "pi"),
 		PiArgs:              raw.PiArgs,
 		BranchPrefix:        profiles["pstack-sync"].BranchPrefix,
@@ -746,6 +774,9 @@ func overlayRawProfile(name string, base ProfileConfig, raw rawProfileConfig) (P
 	}
 	if raw.RunTaskLog != nil {
 		out.RunTaskLog = boolPtr(*raw.RunTaskLog)
+	}
+	if raw.PollCI != nil {
+		out.PollCI = boolPtr(*raw.PollCI)
 	}
 	if raw.CloseIssueOnMerge != nil {
 		out.CloseIssueOnMerge = boolPtr(*raw.CloseIssueOnMerge)
@@ -880,6 +911,21 @@ func parsePositiveDuration(field, raw string, fallback time.Duration) (time.Dura
 	}
 	if parsed <= 0 {
 		return 0, fmt.Errorf("%s must be positive", field)
+	}
+	return parsed, nil
+}
+
+func parseDurationEnv(getenv func(string) string, key string, fallback time.Duration) (time.Duration, error) {
+	trimmed := strings.TrimSpace(getenv(key))
+	if trimmed == "" {
+		return fallback, nil
+	}
+	parsed, err := time.ParseDuration(trimmed)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", key, err)
+	}
+	if parsed <= 0 {
+		return 0, fmt.Errorf("%s must be positive", key)
 	}
 	return parsed, nil
 }

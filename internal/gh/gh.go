@@ -302,6 +302,62 @@ func (client *Client) Close(ctx context.Context, number int) error {
 }
 
 // FindDraftPR returns an existing open PR for the head branch if present.
+// CheckRun is one GitHub check run attached to a commit.
+type CheckRun struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	DetailsURL string `json:"details_url"`
+}
+
+// WorkflowRun is one GitHub Actions workflow run.
+type WorkflowRun struct {
+	DatabaseID   int64  `json:"databaseId"`
+	WorkflowName string `json:"workflowName"`
+	Conclusion   string `json:"conclusion"`
+}
+
+// CheckRuns lists the check runs GitHub attached to a commit.
+func (client *Client) CheckRuns(ctx context.Context, sha string) ([]CheckRun, error) {
+	output, err := client.text(ctx, "api", fmt.Sprintf("repos/%s/commits/%s/check-runs?per_page=100", client.Repo, sha))
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		CheckRuns []CheckRun `json:"check_runs"`
+	}
+	if err := json.Unmarshal([]byte(output), &payload); err != nil {
+		return nil, fmt.Errorf("decode check runs: %w", err)
+	}
+	return payload.CheckRuns, nil
+}
+
+// FailedRunLog returns the failed-step log tail of the newest failing workflow run on a branch.
+func (client *Client) FailedRunLog(ctx context.Context, branch string, maxLines int) string {
+	output, err := client.text(ctx, "run", "list", "--repo", client.Repo, "--branch", branch, "--limit", "5", "--json", "databaseId,conclusion,workflowName")
+	if err != nil {
+		client.Logger.Printf("warning: list workflow runs for %s: %v", branch, err)
+		return ""
+	}
+	var runs []WorkflowRun
+	if err := json.Unmarshal([]byte(output), &runs); err != nil {
+		client.Logger.Printf("warning: decode workflow runs for %s: %v", branch, err)
+		return ""
+	}
+	for _, run := range runs {
+		if run.Conclusion != "failure" && run.Conclusion != "timed_out" {
+			continue
+		}
+		logOutput, logErr := client.text(ctx, "run", "view", strconv.FormatInt(run.DatabaseID, 10), "--repo", client.Repo, "--log-failed")
+		if logErr != nil {
+			client.Logger.Printf("warning: read failed log for run %d: %v", run.DatabaseID, logErr)
+			continue
+		}
+		return execx.Tail(logOutput, maxLines)
+	}
+	return ""
+}
+
 func (client *Client) FindDraftPR(ctx context.Context, head string) (*PullRequest, error) {
 	output, err := client.text(ctx, "pr", "list", "--repo", client.Repo, "--head", head, "--state", "open", "--json", "number,url,title,body,isDraft,isCrossRepository,headRefName,baseRefName,state")
 	if err != nil {

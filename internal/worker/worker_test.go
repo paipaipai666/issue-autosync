@@ -105,6 +105,8 @@ type fakeRepoGH struct {
 	assoc          map[int]string
 	commentHook    func(number int, body string)
 	updateCount    int
+	checkRuns      []gh.CheckRun
+	failedRunLog   string
 }
 
 func newFakeRepoGH() *fakeRepoGH {
@@ -248,6 +250,21 @@ func (f *fakeRepoGH) UpdateComment(_ context.Context, commentID int64, body stri
 
 func (f *fakeRepoGH) FindDraftPR(_ context.Context, _ string) (*gh.PullRequest, error) {
 	return nil, nil
+}
+
+func (f *fakeRepoGH) CheckRuns(_ context.Context, _ string) ([]gh.CheckRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.checkRuns == nil {
+		return []gh.CheckRun{{Name: "Check", Status: "completed", Conclusion: "success"}}, nil
+	}
+	return f.checkRuns, nil
+}
+
+func (f *fakeRepoGH) FailedRunLog(_ context.Context, _ string, _ int) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.failedRunLog
 }
 
 func (f *fakeRepoGH) CreateDraftPR(_ context.Context, base, head, title, body string) (gh.PullRequest, error) {
@@ -519,6 +536,49 @@ func testTargetConfig(t *testing.T) (config.Config, config.RepoTarget) {
 	return cfg, target
 }
 
+func TestCIFailureRunsOneRepairRoundThenNeedsHuman(t *testing.T) {
+	cfg, _ := testTargetConfig(t)
+	cfg.VerifyMaxRetries = 0
+	cfg.CIWaitTimeout = 5 * time.Second
+	cfg.CIPollInterval = 10 * time.Millisecond
+
+	fakeGH := newFakeRepoGH()
+	fakeGH.addIssue(gh.Issue{Number: 20, Title: "Add the new flag", Labels: []gh.Label{{Name: "agent-task"}}})
+	fakeGH.checkRuns = []gh.CheckRun{{Name: "Check (Linux)", Status: "completed", Conclusion: "failure"}}
+	fakeGH.failedRunLog = "src/config.ts:12:5 - error TS2322: Type 'string' is not assignable"
+
+	ws := newFakeWorkspace(t.TempDir())
+	ag := &fakeAgent{}
+
+	w := &Worker{Config: cfg, GH: fakeGH, Workspace: ws, Agent: ag}
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	repaired := false
+	for _, call := range ag.calls {
+		if strings.Contains(call.Prompt, "error TS2322") {
+			repaired = true
+		}
+	}
+	if !repaired {
+		t.Fatalf("expected one CI repair round carrying the failing log, prompts: %d calls", len(ag.calls))
+	}
+	if len(fakeGH.prs) != 1 {
+		t.Fatalf("expected a draft PR for human inspection, got %d", len(fakeGH.prs))
+	}
+	body := fakeGH.prs[0].Body
+	if !strings.Contains(body, "GitHub Actions checks on auto/issue-20") || !strings.Contains(body, "— exit 1") {
+		t.Fatalf("PR body missing the failed CI record:\n%s", body)
+	}
+	if !gh.HasLabel(fakeGH.issues[20], "needs-human") {
+		t.Fatalf("expected needs-human label, got %+v", fakeGH.issues[20].Labels)
+	}
+	if gh.HasLabel(fakeGH.issues[20], "auto-sync-done") {
+		t.Fatalf("failed CI must not be marked done: %+v", fakeGH.issues[20].Labels)
+	}
+}
+
 func TestGeneralIssueEndToEnd(t *testing.T) {
 	t.Setenv("GH_TOKEN", "super-secret-host-token")
 	cfg, _ := testTargetConfig(t)
@@ -551,7 +611,7 @@ func TestGeneralIssueEndToEnd(t *testing.T) {
 		Agent:     ag,
 		VerifyRunner: func(_ context.Context, script string, opts execx.Options) (execx.Result, error) {
 			verifyCalls = append(verifyCalls, script)
-			return execx.Result{}, nil
+			return execx.Result{Stdout: "ok  \tacme/backend\t0.012s", ExitCode: 0}, nil
 		},
 		Now: func() time.Time { return time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC) },
 	}
@@ -582,6 +642,16 @@ func TestGeneralIssueEndToEnd(t *testing.T) {
 	}
 	if len(fakeGH.prs) != 1 || !strings.Contains(fakeGH.prs[0].Title, "Fix #42:") || !strings.Contains(fakeGH.prs[0].Title, "Closes #42") {
 		t.Fatalf("unexpected PRs: %+v", fakeGH.prs)
+	}
+	body := fakeGH.prs[0].Body
+	if !strings.Contains(body, "## Verification") || !strings.Contains(body, "`go test ./...` — exit 0") {
+		t.Fatalf("PR body missing verification evidence:\n%s", body)
+	}
+	if strings.Contains(body, "Verification gate: passed") {
+		t.Fatalf("PR body still claims a gate passed without evidence:\n%s", body)
+	}
+	if !strings.Contains(body, "ok  \tacme/backend") {
+		t.Fatalf("PR body missing recorded command output:\n%s", body)
 	}
 }
 
@@ -701,11 +771,14 @@ func TestVerifyGateSelfHealAndFailure(t *testing.T) {
 		if attempts != 2 || !gh.HasLabel(fakeGH.issues[10], "auto-sync-done") {
 			t.Fatalf("expected 2 verify attempts and done label, attempts=%d labels=%+v", attempts, fakeGH.issues[10].Labels)
 		}
-		if len(ag.calls) != 4 { // impl, review, verify-fix, task-log
+		if len(ag.calls) != 4 { // impl, verify-fix, review, task-log
 			t.Fatalf("expected 4 agent calls including verify-fix, got %d", len(ag.calls))
 		}
-		if !strings.Contains(ag.calls[2].Prompt, "FAIL TestConfig") {
-			t.Fatalf("verify-fix prompt missing failure detail:\n%s", ag.calls[2].Prompt)
+		if !strings.Contains(ag.calls[1].Prompt, "FAIL TestConfig") {
+			t.Fatalf("verify-fix prompt missing failure detail:\n%s", ag.calls[1].Prompt)
+		}
+		if !strings.Contains(ag.calls[2].Prompt, "Treat it as a claim to audit") || !strings.Contains(ag.calls[2].Prompt, "go test ./...") {
+			t.Fatalf("review prompt missing verification evidence:\n%s", ag.calls[2].Prompt)
 		}
 	})
 
