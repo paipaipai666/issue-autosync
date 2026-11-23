@@ -102,3 +102,14 @@ func TestModelFindsDoubleClaimAcrossHosts(t *testing.T) {
 		t.Fatalf("expected a NoDoubleClaim violation, got exit %d:\n%s", code, output)
 	}
 }
+
+func TestModelShowsDroppedGateBreaksDone(t *testing.T) {
+	jar := requireTLC(t)
+	output, code := runTLC(t, jar, "NoGate.cfg")
+	if code == 0 {
+		t.Fatalf("a deployment without a gate still finished every issue, so the gate proves nothing\n%s", output)
+	}
+	if !strings.Contains(output, "Invariant DonePassedGate is violated") {
+		t.Fatalf("expected a DonePassedGate violation, got exit %d:\n%s", code, output)
+	}
+}

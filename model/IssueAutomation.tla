@@ -180,6 +180,12 @@ RunningHasOwner ==
 GateBeforeDone ==
   \A i \in Issues: (label[i] = "done" /\ VerifyRequired) => gatePassed[i]
 
+\* A finished issue passed the gate, with no assumption about configuration.
+\* A deployment that drops verify_commands makes VerifyRequired false, and this
+\* invariant then fails: that is the property the missing gate costs.
+DonePassedGate ==
+  \A i \in Issues: label[i] = "done" => gatePassed[i]
+
 \* A paused issue recorded why a human is needed.
 PausedIsAnnounced ==
   \A i \in Issues: label[i] = "needsHuman" => decided[i]

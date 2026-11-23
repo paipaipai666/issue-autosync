@@ -351,7 +351,7 @@ type fakeWorkspace struct {
 }
 
 func newFakeWorkspace(root string) *fakeWorkspace {
-	return &fakeWorkspace{
+	ws := &fakeWorkspace{
 		root:        root,
 		worktrees:   make(map[int]string),
 		prWorktrees: make(map[int]string),
@@ -363,6 +363,11 @@ func newFakeWorkspace(root string) *fakeWorkspace {
 		committed:   make(map[int]bool),
 		prCommitted: make(map[int]bool),
 	}
+	ws.setupHook = func(_ int, wtDir string) {
+		_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
+		_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["echo ok"]}`), 0o644)
+	}
+	return ws
 }
 
 func (w *fakeWorkspace) PrepareWorktree(_ context.Context, _ config.RepoTarget, issueNumber int, _, _, _ string) (string, error) {
@@ -534,6 +539,47 @@ func testTargetConfig(t *testing.T) (config.Config, config.RepoTarget) {
 		Repos:               []config.RepoTarget{target},
 	}
 	return cfg, target
+}
+
+func TestUngatedProfileFailsBeforeRunningTheAgent(t *testing.T) {
+	cfg, _ := testTargetConfig(t)
+	fakeGH := newFakeRepoGH()
+	fakeGH.addIssue(gh.Issue{
+		Number: 77,
+		Title:  "Add a warm cache",
+		Body:   "Warm the cache on boot.",
+		Labels: []gh.Label{{Name: "agent-task"}},
+		URL:    "https://github.com/acme/backend/issues/77",
+	})
+
+	ws := newFakeWorkspace(t.TempDir())
+	ws.setupHook = nil
+	ag := &fakeAgent{}
+
+	w := &Worker{
+		Config:    cfg,
+		GH:        fakeGH,
+		Workspace: ws,
+		Agent:     ag,
+		Now:       func() time.Time { return time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC) },
+	}
+
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(ag.calls) != 0 {
+		t.Fatalf("agent ran %d time(s) without a gate", len(ag.calls))
+	}
+	if !gh.HasLabel(fakeGH.issues[77], "auto-sync-failed") || gh.HasLabel(fakeGH.issues[77], "auto-sync-running") {
+		t.Fatalf("labels = %v, want failed without running", fakeGH.issues[77].Labels)
+	}
+	var joined strings.Builder
+	for _, comment := range fakeGH.comments[77] {
+		joined.WriteString(comment.Body)
+	}
+	if !strings.Contains(joined.String(), "verify_commands") {
+		t.Fatalf("failure comment does not explain the missing gate:\n%s", joined.String())
+	}
 }
 
 func TestCIFailureRunsOneRepairRoundThenNeedsHuman(t *testing.T) {
@@ -748,6 +794,10 @@ func TestVerifyGateSelfHealAndFailure(t *testing.T) {
 		fakeGH := newFakeRepoGH()
 		fakeGH.addIssue(gh.Issue{Number: 10, Title: "Broken test", Labels: []gh.Label{{Name: "agent-task"}}})
 		ws := newFakeWorkspace(t.TempDir())
+		ws.setupHook = func(_ int, wtDir string) {
+			_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
+			_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["go test ./..."]}`), 0o644)
+		}
 		ag := &fakeAgent{}
 
 		attempts := 0
@@ -1198,11 +1248,18 @@ func TestConcurrentRunSweepPool(t *testing.T) {
 	}
 
 	ws := newFakeWorkspace(t.TempDir())
+	ws.setupHook = func(_ int, wtDir string) {
+		_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
+		_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["go build ./..."]}`), 0o644)
+	}
 	w := &Worker{
 		Config:    cfg,
 		GH:        fakeGH,
 		Workspace: ws,
 		Agent:     ag,
+		VerifyRunner: func(_ context.Context, _ string, _ execx.Options) (execx.Result, error) {
+			return execx.Result{ExitCode: 0}, nil
+		},
 	}
 	if err := w.Run(context.Background()); err != nil {
 		t.Fatalf("Run() error = %v", err)

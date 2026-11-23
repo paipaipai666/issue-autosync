@@ -504,6 +504,12 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		}
 	}
 
+	if profile.Mode != config.ProfileModeInvestigate && len(profile.VerifyCommands) == 0 {
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress,
+			"该任务配置没有 verify_commands，无法在没有任何验证的情况下标记完成。",
+			fmt.Errorf("profile %q has no verify_commands; configure one in .github/issue-autosync.jsonc or AUTOSYNC_VERIFY_COMMANDS", profileName), logger)
+	}
+
 	decisionFile := worker.decisionFileName()
 	decisionPath := filepath.Join(wtDir, decisionFile)
 	if err := os.Remove(decisionPath); err != nil && !errors.Is(err, os.ErrNotExist) {

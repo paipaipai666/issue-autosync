@@ -33,6 +33,7 @@ writes and the read-then-write gap in `claimTarget`. It drops git, `gh`, and the
 | `PausedIsAnnounced` | can an issue wait for a human without saying so? |
 | `OwnerMatchesLabel` | can a finished issue still be owned? |
 | `FailedIsNotPaused` | can a failed issue look resumable? |
+| `DonePassedGate` | can any configuration finish an issue without a gate? |
 
 The first run generated 1,075,838 states (178,929 distinct) in about 3 seconds and found no
 violation:
@@ -64,12 +65,24 @@ The single-host configuration is safe because `Run` takes a host lock and refuse
 instance (`internal/worker/worker.go:125`). That lock is per host, not per repository. Do not run the
 worker on two hosts against the same repository while both watch the same issues.
 
+`NoGate.cfg` sets `VerifyRequired = FALSE`, which is what a profile that lost its `verify_commands`
+looks like. `GateBeforeDone` cannot catch it, because that invariant is guarded by `VerifyRequired`
+and turns vacuous. The unconditional `DonePassedGate` fails in twelve states instead:
+
+```
+Error: Invariant DonePassedGate is violated.
+12 states generated, 12 distinct states found, 9 states left on queue.
+```
+
+That is why the guard against a dropped gate is two-sided: this model check shows the gate is what
+keeps `done` honest, and TestUngatedProfileFailsBeforeRunningTheAgent in `internal/worker/worker_test.go` proves the worker never starts an agent for a non-investigate task whose profile has no `verify_commands`: the issue fails with an explicit message instead of finishing unverified.
+
 ## Run it
 
 ```bash
 make model         # fetch the jar when missing, then expect: No error has been found.
 make model-teeth   # expect: Invariant NoDoubleClaim is violated. (this is a pass)
-go test ./internal/model/   # both checks; skips without java, fails on a bad jar digest
+go test ./internal/model/   # all three checks; skips without java, fails on a bad jar digest
 ```
 
 Inputs:
