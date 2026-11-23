@@ -23,7 +23,7 @@ $(JAR):
 	curl -fsSL -o "$(JAR)" "$(JAR_URL)"
 
 model: $(JAR)
-	go test ./internal/model -run TestModelHoldsForSingleHost -count=1 -v
+	go test ./internal/model -run 'TestModelHoldsForSingleHost|TestModelLeaseKeepsTwoHostsSafe' -count=1 -v
 
 model-teeth: $(JAR)
-	go test ./internal/model -run TestModelFindsDoubleClaimAcrossHosts -count=1 -v
+	go test ./internal/model -run 'TestModelFindsDoubleClaimAcrossHosts|TestModelShowsDroppedGateBreaksDone' -count=1 -v

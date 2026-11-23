@@ -26,6 +26,11 @@
   "review_timeout": "30m",
   "task_log_timeout": "10m",
 
+  // The lease ref is the claim: raise lease_ttl past your longest task, or a
+  // slow run can be taken over while it is still working.
+  "lease_ttl": "3h",
+  "worker_id": "",
+
   // Daemon mode settings (`issue-autosync serve`)
   "server": {
     "listen": "127.0.0.1:8080",

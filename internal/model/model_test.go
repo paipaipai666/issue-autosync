@@ -113,3 +113,14 @@ func TestModelShowsDroppedGateBreaksDone(t *testing.T) {
 		t.Fatalf("expected a DonePassedGate violation, got exit %d:\n%s", code, output)
 	}
 }
+
+func TestModelLeaseKeepsTwoHostsSafe(t *testing.T) {
+	jar := requireTLC(t)
+	output, code := runTLC(t, jar, "Leased.cfg")
+	if code != 0 || strings.Contains(output, "Error:") {
+		t.Fatalf("the lease did not make two hosts safe, exit %d:\n%s", code, output)
+	}
+	if !strings.Contains(output, "states generated") {
+		t.Fatalf("TLC produced no state count, so the run proves nothing:\n%s", output)
+	}
+}

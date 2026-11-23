@@ -30,6 +30,17 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/workspace"
 )
 
+// releaseLease drops the claim even when the run was cancelled, so a later
+// sweep or another host is not blocked until the deadline. A failed release is
+// logged rather than returned: the lease expires on its own.
+func (worker *Worker) releaseLease(ctx context.Context, dir string, lease workspace.Lease, issueNumber int, logger *logging.Logger) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := worker.Workspace.ReleaseLease(releaseCtx, dir, lease); err != nil {
+		logger.Printf("releasing the lease for issue #%d failed, it will expire at %s: %v", issueNumber, lease.Deadline.Format(time.RFC3339), err)
+	}
+}
+
 // RepoGitHub abstracts repository-scoped GitHub operations for testability.
 type RepoGitHub interface {
 	ListIssues(ctx context.Context, label string) ([]gh.Issue, error)
@@ -63,6 +74,10 @@ type WorkspaceController interface {
 	UpstreamSummaryIn(ctx context.Context, worktreeDir, upstreamSubmodule, baseBranch string) string
 	ValidateAndCommitIn(ctx context.Context, worktreeDir, message string, controlFiles, forbiddenPaths []string, maxFileSize int64) (bool, error)
 	PushBranchIn(ctx context.Context, worktreeDir, branch string) error
+	EnsureBaseRepo(ctx context.Context, target config.RepoTarget) (string, error)
+	AcquireLease(ctx context.Context, dir string, issueNumber int, owner string, ttl time.Duration, now time.Time) (workspace.Lease, bool, error)
+	PushBranchFenced(ctx context.Context, dir, branch string, lease workspace.Lease) error
+	ReleaseLease(ctx context.Context, dir string, lease workspace.Lease) error
 }
 
 // Worker orchestrates automated GitHub issue processing across repositories and profiles.
@@ -449,6 +464,20 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		return nil
 	}
 
+	leaseDir, err := worker.Workspace.EnsureBaseRepo(ctx, target)
+	if err != nil {
+		return fmt.Errorf("preparing the base repository for %s failed: %w", target.Repo, err)
+	}
+	lease, acquired, err := worker.Workspace.AcquireLease(ctx, leaseDir, issue.Number, worker.Config.WorkerID, worker.Config.LeaseTTL, worker.now())
+	if err != nil {
+		return fmt.Errorf("acquiring the lease for %s issue #%d failed: %w", target.Repo, issue.Number, err)
+	}
+	if !acquired {
+		logger.Printf("%s issue #%d is leased by %s until %s; skipping", target.Repo, issue.Number, lease.Owner, lease.Deadline.Format(time.RFC3339))
+		return nil
+	}
+	defer worker.releaseLease(ctx, leaseDir, lease, issue.Number, logger)
+
 	if !resume {
 		claimed, claimErr := worker.claimTarget(ctx, ghClient, target.Labels, pendingLabel, issue.Number, logger)
 		if claimErr != nil {
@@ -763,7 +792,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		return nil
 	}
 
-	if err := worker.Workspace.PushBranchIn(ctx, wtDir, branch); err != nil {
+	if err := worker.Workspace.PushBranchFenced(ctx, wtDir, branch, lease); err != nil {
 		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "推送分支失败。", err, logger)
 	}
 
@@ -812,7 +841,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 			}
 			if !changed {
 				logger.Printf("remote check repair produced no changes for %s issue #%d", target.Repo, issue.Number)
-			} else if pushErr := worker.Workspace.PushBranchIn(ctx, wtDir, branch); pushErr != nil {
+			} else if pushErr := worker.Workspace.PushBranchFenced(ctx, wtDir, branch, lease); pushErr != nil {
 				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "推送远端检查修复失败。", pushErr, logger)
 			}
 			conclusion, failureLog = worker.waitForCI(ctx, ghClient, branch, logger)

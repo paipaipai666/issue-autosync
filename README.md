@@ -99,6 +99,35 @@ machine for double claims, a done without a passing gate, and a pause that hides
 `make model` after changing a label move; `make model-teeth` proves the model can still fail. The Go
 tests in `internal/model` run both and skip when Java or `tla2tools.jar` is absent.
 
+### The lease decides ownership, not the label
+
+Labels have no compare-and-swap, so two workers can read `pending`, both pass their check, and both
+write `auto-sync-running`. The worker therefore claims an issue by creating a git ref before it
+touches the label:
+
+```text
+refs/heads/auto/lease/issue-<n>   # one commit, message: lease owner=… nonce=… deadline=…
+```
+
+Creating a ref is atomic on the server: the first non-forced push wins and the second is rejected,
+so the loser skips the issue before its agent starts. This holds across hosts and across processes
+on one host, because it is the remote that decides, not a local lock.
+
+| Situation | What happens |
+| --- | --- |
+| Ref absent | Non-forced push creates it; the pusher owns the issue |
+| Ref present, deadline in the future | `AcquireLease` returns `held=false` and the worker skips the issue |
+| Ref present, deadline passed | Takeover: `--force-with-lease` against the sha just read, so only one taker wins |
+| Task finishes, fails, or pauses | The ref is deleted; a failed delete expires on its own |
+| Lease taken over mid-run | The landing push is rejected and the stale worker cannot write the branch |
+
+The fence is `PushBranchFenced` (`internal/workspace/lease.go`): the branch and a lease commit that
+descends from the held sha go out in one `git push --atomic`. If the lease moved, the lease update is
+not a fast-forward and the remote rejects the whole push, branch included.
+
+Longest task = 2h agent + review + task log + 20m CI wait, so the default deadline is 3h. Raise it
+with `AUTOSYNC_LEASE_TTL` (or `lease_ttl` in JSON) if your profile runs longer than that.
+
 ## Decision protocol
 
 When the agent cannot settle a product decision, it writes `.dsh-decision.json` in the worktree root:
@@ -231,6 +260,8 @@ When using legacy environment-only configuration without a JSONC file, all setti
 | `AUTOSYNC_DSH_ARGS` | empty |
 | `AUTOSYNC_DSH_TIMEOUT` | `2h` |
 | `AUTOSYNC_REVIEW_TIMEOUT` | `30m` |
+| `AUTOSYNC_LEASE_TTL` | `3h` (how long a claim survives without a release) |
+| `AUTOSYNC_WORKER_ID` | `<hostname>-<pid>` (recorded in the lease message) |
 | `AUTOSYNC_PI_COMMAND` | `pi` |
 | `AUTOSYNC_PI_ARGS` | empty |
 | `AUTOSYNC_BRANCH_PREFIX` | `auto/pstack-` |

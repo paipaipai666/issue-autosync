@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.2
+
+### Added
+
+- Issues are claimed with a git ref (`refs/heads/auto/lease/issue-<n>`) instead of a label write. Creating the ref is atomic on the server, so a second worker on another host, or another process on the same host, is rejected before its agent runs. Labels remain the visible state, not the lock.
+- `AcquireLease` takes over an expired lease with `--force-with-lease` against the sha it read, so only one taker wins a dead holder's issue.
+- `PushBranchFenced` lands the task branch with an atomic push of the branch and a lease commit that descends from the held sha. A worker whose lease was taken over cannot write the branch at all.
+- The lease is released when a task finishes, fails, or pauses for a decision; a release that fails falls back to the deadline.
+- `AUTOSYNC_LEASE_TTL` (default `3h`, JSON `lease_ttl`) and `AUTOSYNC_WORKER_ID` (default `<hostname>-<pid>`, JSON `worker_id`).
+
+### Changed
+
+- The TLA+ model covers the lease: `LeaseClaim`, `LeaseTakeover`, `ExpireLease`, a fenced `Finish`/`Fail`/`AskDecision`, and the `LeaseMatchesRun` invariant. `Leased.cfg` passes on two hosts (5,963,285 states); `MultiHost.cfg` still shows why the label write alone is not enough.
 ## 0.5.1
 
 ### Behaviour changes

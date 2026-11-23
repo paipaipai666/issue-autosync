@@ -22,6 +22,7 @@ const (
 	defaultTaskLogTimeout      = 10 * time.Minute
 	defaultCIWaitTimeout       = 20 * time.Minute
 	defaultCIPollInterval      = 20 * time.Second
+	defaultLeaseTTL            = 3 * time.Hour
 	defaultServerListen        = "127.0.0.1:8080"
 	defaultWebhookPath         = "/webhook/github"
 	defaultPollInterval        = 10 * time.Minute
@@ -134,6 +135,8 @@ type Config struct {
 	TaskLogTimeout      time.Duration
 	CIWaitTimeout       time.Duration
 	CIPollInterval      time.Duration
+	LeaseTTL            time.Duration
+	WorkerID            string
 	PiCommand           string
 	PiArgs              []string
 	BranchPrefix        string
@@ -146,6 +149,16 @@ type Config struct {
 	Notify              NotifyConfig
 	Sandbox             SandboxConfig
 	DryRun              bool
+}
+
+// defaultWorkerID names this process in a lease so an operator reading the ref
+// can tell which host and process claimed the issue.
+func defaultWorkerID() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "unknown-host"
+	}
+	return fmt.Sprintf("%s-%d", host, os.Getpid())
 }
 
 // EffectiveMaxConcurrency returns the positive bounded worker concurrency.
@@ -232,6 +245,10 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	ciPollInterval, err := parseDurationEnv(getenv, "AUTOSYNC_CI_POLL_INTERVAL", defaultCIPollInterval)
+	if err != nil {
+		return Config{}, err
+	}
+	leaseTTL, err := parseDurationEnv(getenv, "AUTOSYNC_LEASE_TTL", defaultLeaseTTL)
 	if err != nil {
 		return Config{}, err
 	}
@@ -332,6 +349,8 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		TaskLogTimeout:      defaultTaskLogTimeout,
 		CIWaitTimeout:       ciWaitTimeout,
 		CIPollInterval:      ciPollInterval,
+		LeaseTTL:            leaseTTL,
+		WorkerID:            value(getenv, "AUTOSYNC_WORKER_ID", defaultWorkerID()),
 		PiCommand:           value(getenv, "AUTOSYNC_PI_COMMAND", "pi"),
 		PiArgs:              piArgs,
 		BranchPrefix:        branchPrefix,
@@ -427,6 +446,8 @@ type rawFileConfig struct {
 	TaskLogTimeout      string                      `json:"task_log_timeout"`
 	CIWaitTimeout       string                      `json:"ci_wait_timeout"`
 	CIPollInterval      string                      `json:"ci_poll_interval"`
+	LeaseTTL            string                      `json:"lease_ttl"`
+	WorkerID            string                      `json:"worker_id"`
 	PiCommand           string                      `json:"pi_command"`
 	PiArgs              []string                    `json:"pi_args"`
 	DecisionFile        string                      `json:"decision_file"`
@@ -565,6 +586,10 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	leaseTTL, err := parsePositiveDuration("lease_ttl", raw.LeaseTTL, defaultLeaseTTL)
+	if err != nil {
+		return Config{}, err
+	}
 	ciPollInterval, err := parsePositiveDuration("ci_poll_interval", raw.CIPollInterval, defaultCIPollInterval)
 	if err != nil {
 		return Config{}, err
@@ -695,6 +720,8 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 		TaskLogTimeout:      taskLogTimeout,
 		CIWaitTimeout:       ciWaitTimeout,
 		CIPollInterval:      ciPollInterval,
+		LeaseTTL:            leaseTTL,
+		WorkerID:            fallbackString(raw.WorkerID, defaultWorkerID()),
 		PiCommand:           fallbackString(raw.PiCommand, "pi"),
 		PiArgs:              raw.PiArgs,
 		BranchPrefix:        profiles["pstack-sync"].BranchPrefix,

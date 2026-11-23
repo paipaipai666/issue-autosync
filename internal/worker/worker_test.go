@@ -16,6 +16,7 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/execx"
 	"github.com/paipaipai666/issue-autosync/internal/gh"
 	"github.com/paipaipai666/issue-autosync/internal/notify"
+	wslease "github.com/paipaipai666/issue-autosync/internal/workspace"
 )
 
 func TestSaveTaskLog(t *testing.T) {
@@ -348,6 +349,8 @@ type fakeWorkspace struct {
 	setupHook          func(issueNumber int, wtDir string)
 	diffStatVal        string
 	upstreamSummaryVal string
+	leaseHeld          bool
+	leases             map[int]wslease.Lease
 }
 
 func newFakeWorkspace(root string) *fakeWorkspace {
@@ -362,6 +365,7 @@ func newFakeWorkspace(root string) *fakeWorkspace {
 		prPushed:    make(map[int]string),
 		committed:   make(map[int]bool),
 		prCommitted: make(map[int]bool),
+		leases:      make(map[int]wslease.Lease),
 	}
 	ws.setupHook = func(_ int, wtDir string) {
 		_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
@@ -464,6 +468,42 @@ func (w *fakeWorkspace) PushBranchIn(_ context.Context, worktreeDir, branch stri
 	for num, dir := range w.prWorktrees {
 		if dir == worktreeDir {
 			w.prPushed[num] = branch
+		}
+	}
+	return nil
+}
+
+func (w *fakeWorkspace) EnsureBaseRepo(_ context.Context, _ config.RepoTarget) (string, error) {
+	return w.root, nil
+}
+
+func (w *fakeWorkspace) AcquireLease(_ context.Context, _ string, issueNumber int, owner string, ttl time.Duration, now time.Time) (wslease.Lease, bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.leaseHeld {
+		return wslease.Lease{Ref: wslease.LeaseRef(issueNumber), Owner: "other-host-1", Deadline: now.Add(ttl)}, false, nil
+	}
+	lease := wslease.Lease{
+		Ref:      wslease.LeaseRef(issueNumber),
+		SHA:      "lease-sha",
+		Owner:    owner,
+		Nonce:    "nonce",
+		Deadline: now.Add(ttl),
+	}
+	w.leases[issueNumber] = lease
+	return lease, true, nil
+}
+
+func (w *fakeWorkspace) PushBranchFenced(_ context.Context, worktreeDir, branch string, _ wslease.Lease) error {
+	return w.PushBranchIn(context.Background(), worktreeDir, branch)
+}
+
+func (w *fakeWorkspace) ReleaseLease(_ context.Context, _ string, lease wslease.Lease) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for num, held := range w.leases {
+		if held.Ref == lease.Ref {
+			delete(w.leases, num)
 		}
 	}
 	return nil
@@ -1269,5 +1309,111 @@ func TestConcurrentRunSweepPool(t *testing.T) {
 	}
 	if !gh.HasLabel(fakeGH.issues[1], "auto-sync-done") || !gh.HasLabel(fakeGH.issues[2], "auto-sync-done") {
 		t.Fatalf("expected both issues done: #1=%+v #2=%+v", fakeGH.issues[1].Labels, fakeGH.issues[2].Labels)
+	}
+}
+
+func TestLeaseHeldElsewhereSkipsTheIssue(t *testing.T) {
+	cfg, _ := testTargetConfig(t)
+	fakeGH := newFakeRepoGH()
+	fakeGH.addIssue(gh.Issue{
+		Number: 91,
+		Title:  "Warm the cache",
+		Body:   "Warm the cache on boot.",
+		Labels: []gh.Label{{Name: "agent-task"}},
+		URL:    "https://github.com/acme/backend/issues/91",
+	})
+
+	ws := newFakeWorkspace(t.TempDir())
+	ws.leaseHeld = true
+	ag := &fakeAgent{}
+
+	w := &Worker{
+		Config:    cfg,
+		GH:        fakeGH,
+		Workspace: ws,
+		Agent:     ag,
+		Now:       func() time.Time { return time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC) },
+	}
+
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(ag.calls) != 0 {
+		t.Fatalf("the agent ran %d time(s) for an issue another host leases", len(ag.calls))
+	}
+	if !gh.HasLabel(fakeGH.issues[91], "agent-task") {
+		t.Fatalf("labels = %v, want the pending label untouched", fakeGH.issues[91].Labels)
+	}
+	if got := ws.pushed[91]; got != "" {
+		t.Fatalf("pushed branch %q without holding the lease", got)
+	}
+}
+
+func TestLeaseIsReleasedWhenTheTaskFinishes(t *testing.T) {
+	cfg, _ := testTargetConfig(t)
+	fakeGH := newFakeRepoGH()
+	fakeGH.addIssue(gh.Issue{
+		Number: 92,
+		Title:  "Warm the cache",
+		Body:   "Warm the cache on boot.",
+		Labels: []gh.Label{{Name: "agent-task"}},
+		URL:    "https://github.com/acme/backend/issues/92",
+	})
+
+	ws := newFakeWorkspace(t.TempDir())
+	w := &Worker{
+		Config:    cfg,
+		GH:        fakeGH,
+		Workspace: ws,
+		Agent:     &fakeAgent{},
+		Now:       func() time.Time { return time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC) },
+	}
+
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if !gh.HasLabel(fakeGH.issues[92], "auto-sync-done") {
+		t.Fatalf("labels = %v, want done", fakeGH.issues[92].Labels)
+	}
+	ws.mu.Lock()
+	held := len(ws.leases)
+	ws.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("%d lease(s) still held after the task finished, so the deadline is the only release", held)
+	}
+}
+
+func TestLeaseIsReleasedWhenTheTaskFails(t *testing.T) {
+	cfg, _ := testTargetConfig(t)
+	fakeGH := newFakeRepoGH()
+	fakeGH.addIssue(gh.Issue{
+		Number: 93,
+		Title:  "Warm the cache",
+		Body:   "Warm the cache on boot.",
+		Labels: []gh.Label{{Name: "agent-task"}},
+		URL:    "https://github.com/acme/backend/issues/93",
+	})
+
+	ws := newFakeWorkspace(t.TempDir())
+	ws.setupHook = nil
+	w := &Worker{
+		Config:    cfg,
+		GH:        fakeGH,
+		Workspace: ws,
+		Agent:     &fakeAgent{},
+		Now:       func() time.Time { return time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC) },
+	}
+
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if !gh.HasLabel(fakeGH.issues[93], "auto-sync-failed") {
+		t.Fatalf("labels = %v, want failed", fakeGH.issues[93].Labels)
+	}
+	ws.mu.Lock()
+	held := len(ws.leases)
+	ws.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("%d lease(s) survived a failed task, so another host waits for the deadline", held)
 	}
 }
