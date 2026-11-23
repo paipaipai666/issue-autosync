@@ -33,6 +33,25 @@ When spawning any coding agent, the worker strips host GitHub/SSH credentials (`
 
 See [configs/issue-autosync.example.jsonc](configs/issue-autosync.example.jsonc) for a full multi-repo server configuration.
 
+### Upgrade note: a profile without a gate now fails instead of finishing unverified
+
+Until `0.5.1`, a non-investigate profile with an empty `verify_commands` ran the agent, opened a draft PR, and moved the issue to `done` with no verification at all — the PR body only said "gate passed (0 checks)". From `0.5.1` the worker refuses that task before the agent starts:
+
+```
+该任务配置没有 verify_commands，无法在没有任何验证的情况下标记完成。
+profile "general" has no verify_commands; configure one in .github/issue-autosync.jsonc or AUTOSYNC_VERIFY_COMMANDS
+```
+
+The issue gets the failed label, the comment above, and no branch or PR. This is a deliberate behaviour change, not a bug: a green check with nothing behind it is worse than a loud failure. If an existing deployment stops processing `general` issues after upgrading, give it a gate in one of three ways:
+
+| Where | What to set |
+| --- | --- |
+| The target repository | `.github/issue-autosync.jsonc` with `{"verify_commands":["pnpm test"]}` |
+| The host | `AUTOSYNC_VERIFY_COMMANDS="go vet ./...;go test ./..."` (`;` or newline separated) |
+| The profile | `verify_commands` on that profile in the server config |
+
+Read-only analysis does not need a gate: the `investigate` profile is exempt because it posts a report instead of a change. If a task genuinely cannot be verified, move it to `investigate` rather than deleting the gate.
+
 ### In-repo overrides
 
 When `allow_in_repo_config` is `true` (the default), a target repository may include `.github/issue-autosync.jsonc` (or `.issue-autosync.jsonc`) to customize project-specific `read_files`, `setup_commands`, `verify_commands`, `instructions`, `review_instructions`, and additive `forbidden_paths`. Security-sensitive settings (agent selection, credentials, timeouts, author permissions) remain strictly server-controlled. See [configs/in-repo.example.jsonc](configs/in-repo.example.jsonc).
