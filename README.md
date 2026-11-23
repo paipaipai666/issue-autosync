@@ -74,6 +74,11 @@ Issue body contract for `version-sync` profiles (`pstack-sync`):
 
 For `general` profiles, the worker automatically maintains hidden state (`profile`, `branch`, `startedAt`, `session`) inside `<!-- dsh-task ... -->` as the issue progresses; issue authors do not need to write any metadata manually.
 
+The label moves above are also a TLA+ model in [`model/`](model/README.md). TLC checks the label
+machine for double claims, a done without a passing gate, and a pause that hides itself. Run
+`make model` after changing a label move; `make model-teeth` proves the model can still fail. The Go
+tests in `internal/model` run both and skip when Java or `tla2tools.jar` is absent.
+
 ## Decision protocol
 
 When the agent cannot settle a product decision, it writes `.dsh-decision.json` in the worktree root:

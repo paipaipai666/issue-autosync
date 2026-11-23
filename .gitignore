@@ -4,3 +4,5 @@ dist/
 *.log
 .dsh-decision.json
 coverage.out
+.cache/
+model/states/
