@@ -226,6 +226,17 @@ func (client *Client) EditIssueBody(ctx context.Context, number int, body string
 	return err
 }
 
+// EditPullRequestBody replaces the body of pull request number.
+func (client *Client) EditPullRequestBody(ctx context.Context, number int, body string) error {
+	args := []string{"pr", "edit", strconv.Itoa(number), "--repo", client.Repo, "--body-file", "-"}
+	if client.DryRun {
+		client.Logger.Printf("[dry-run] gh %s", strings.Join(args, " "))
+		return nil
+	}
+	_, err := client.textWithInput(ctx, body, args...)
+	return err
+}
+
 // Comment posts a worker-marked comment to an issue via stdin (--body-file -).
 func (client *Client) Comment(ctx context.Context, number int, body string) error {
 	body = strings.TrimRight(body, "\n") + "\n\n<!-- dsh-worker -->"

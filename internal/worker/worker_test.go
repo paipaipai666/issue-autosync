@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -108,6 +109,8 @@ type fakeRepoGH struct {
 	updateCount    int
 	checkRuns      []gh.CheckRun
 	failedRunLog   string
+	callsOrder     []string
+	prBody         string
 }
 
 func newFakeRepoGH() *fakeRepoGH {
@@ -256,6 +259,7 @@ func (f *fakeRepoGH) FindDraftPR(_ context.Context, _ string) (*gh.PullRequest, 
 func (f *fakeRepoGH) CheckRuns(_ context.Context, _ string) ([]gh.CheckRun, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.callsOrder = append(f.callsOrder, "checks")
 	if f.checkRuns == nil {
 		return []gh.CheckRun{{Name: "Check", Status: "completed", Conclusion: "success"}}, nil
 	}
@@ -268,9 +272,25 @@ func (f *fakeRepoGH) FailedRunLog(_ context.Context, _ string, _ int) string {
 	return f.failedRunLog
 }
 
+// EditPullRequestBody records the rewritten body so tests can assert what the
+// final PR says after the CI wait.
+func (f *fakeRepoGH) EditPullRequestBody(_ context.Context, number int, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.callsOrder = append(f.callsOrder, "edit-pr-body")
+	for i := range f.prs {
+		if f.prs[i].Number == number {
+			f.prs[i].Body = body
+		}
+	}
+	f.prBody = body
+	return nil
+}
+
 func (f *fakeRepoGH) CreateDraftPR(_ context.Context, base, head, title, body string) (gh.PullRequest, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.callsOrder = append(f.callsOrder, "create-pr")
 	pr := gh.PullRequest{
 		Number:      len(f.prs) + 100,
 		URL:         fmt.Sprintf("https://github.com/acme/repo/pull/%d", len(f.prs)+100),
@@ -662,6 +682,86 @@ func TestCIFailureRunsOneRepairRoundThenNeedsHuman(t *testing.T) {
 	}
 	if gh.HasLabel(fakeGH.issues[20], "auto-sync-done") {
 		t.Fatalf("failed CI must not be marked done: %+v", fakeGH.issues[20].Labels)
+	}
+}
+
+func TestCIDraftsThePullRequestBeforePollingChecks(t *testing.T) {
+	t.Setenv("GH_TOKEN", "super-secret-host-token")
+	cfg, _ := testTargetConfig(t)
+	fakeGH := newFakeRepoGH()
+	fakeGH.addIssue(gh.Issue{Number: 51, Title: "Poll CI after the PR exists", Labels: []gh.Label{{Name: "agent-task"}}})
+	ws := newFakeWorkspace(t.TempDir())
+	ws.setupHook = func(issueNumber int, wtDir string) {
+		_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
+		_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["go test ./..."]}`), 0o644)
+	}
+	w := &Worker{
+		Config:    cfg,
+		GH:        fakeGH,
+		Workspace: ws,
+		Agent:     &fakeAgent{sessionID: "sess-51"},
+		VerifyRunner: func(context.Context, string, execx.Options) (execx.Result, error) {
+			return execx.Result{ExitCode: 0}, nil
+		},
+		Now: func() time.Time { return time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) },
+	}
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	create, checks := -1, -1
+	for i, call := range fakeGH.callsOrder {
+		if call == "create-pr" && create < 0 {
+			create = i
+		}
+		if call == "checks" && checks < 0 {
+			checks = i
+		}
+	}
+	if create < 0 {
+		t.Fatalf("expected a draft PR, call order = %v", fakeGH.callsOrder)
+	}
+	if checks >= 0 && checks < create {
+		t.Fatalf("backend polled checks before the PR existed; call order = %v", fakeGH.callsOrder)
+	}
+	if !strings.Contains(fakeGH.prBody, "GitHub Actions checks") {
+		t.Fatalf("expected the CI result in the final PR body, got %q", fakeGH.prBody)
+	}
+}
+
+func TestNoCheckRunsDoesNotBlockLanding(t *testing.T) {
+	t.Setenv("GH_TOKEN", "super-secret-host-token")
+	cfg, _ := testTargetConfig(t)
+	cfg.CINoChecksGrace = 0
+	fakeGH := newFakeRepoGH()
+	fakeGH.checkRuns = []gh.CheckRun{}
+	fakeGH.addIssue(gh.Issue{Number: 52, Title: "No workflows on this branch", Labels: []gh.Label{{Name: "agent-task"}}})
+	ws := newFakeWorkspace(t.TempDir())
+	ws.setupHook = func(issueNumber int, wtDir string) {
+		_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
+		_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["go test ./..."]}`), 0o644)
+	}
+	w := &Worker{
+		Config:    cfg,
+		GH:        fakeGH,
+		Workspace: ws,
+		Agent:     &fakeAgent{sessionID: "sess-52"},
+		VerifyRunner: func(context.Context, string, execx.Options) (execx.Result, error) {
+			return execx.Result{ExitCode: 0}, nil
+		},
+		Now: func() time.Time { return time.Date(2026, 11, 24, 3, 0, 0, 0, time.UTC) },
+	}
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	labels := fakeGH.issues[52].Labels
+	if slices.ContainsFunc(labels, func(l gh.Label) bool { return l.Name == "needs-human" }) {
+		t.Fatalf("an absent CI must not page a human, labels = %v", labels)
+	}
+	if !slices.ContainsFunc(labels, func(l gh.Label) bool { return l.Name == "auto-sync-done" }) {
+		t.Fatalf("expected auto-sync-done, labels = %v", labels)
+	}
+	if !strings.Contains(fakeGH.prBody, "no check runs appeared") {
+		t.Fatalf("expected the PR body to say no checks ran, got %q", fakeGH.prBody)
 	}
 }
 

@@ -55,6 +55,7 @@ type RepoGitHub interface {
 	UpdateComment(ctx context.Context, commentID int64, body string) error
 	FindDraftPR(ctx context.Context, head string) (*gh.PullRequest, error)
 	CreateDraftPR(ctx context.Context, base, head, title, body string) (gh.PullRequest, error)
+	EditPullRequestBody(ctx context.Context, number int, body string) error
 	CheckRuns(ctx context.Context, ref string) ([]gh.CheckRun, error)
 	FailedRunLog(ctx context.Context, branch string, maxLines int) string
 	ListOpenPRs(ctx context.Context) ([]gh.PullRequest, error)
@@ -717,15 +718,22 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "推送分支失败。", err, logger)
 	}
 
+	// The draft PR is created before the CI wait: the pull_request event is what
+	// starts the repository's workflows for an auto/* branch, so polling first
+	// would wait for checks that nothing has triggered.
+	pr, err := worker.ensureTargetDraftPR(ctx, target, ghClient, issue, meta, profile, wtDir, branch, evidence)
+	if err != nil {
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "创建草稿 PR 失败。", err, logger)
+	}
+	if pr.URL != "" {
+		worker.comment(ctx, ghClient, issue.Number, fmt.Sprintf("已创建草稿 PR: %s", pr.URL), logger)
+	}
+
 	ciState := ""
 	if profile.ShouldPollCI() {
 		progress.Advance(ctx, "远端检查")
 		conclusion, failureLog := worker.waitForCI(ctx, ghClient, branch, logger)
-		evidence = append(evidence, prompt.VerificationRecord{
-			Command:  fmt.Sprintf("GitHub Actions checks on %s", branch),
-			ExitCode: conclusionExitCode(conclusion),
-			Output:   strings.TrimSpace(conclusion + "\n" + failureLog),
-		})
+		evidence = append(evidence, remoteCheckRecord(branch, conclusion, failureLog))
 		if conclusion == "failure" {
 			logger.Printf("remote checks failed for %s issue #%d, running one repair round", target.Repo, issue.Number)
 			progress.Advance(ctx, "远端检查修复")
@@ -766,25 +774,20 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "推送远端检查修复失败。", pushErr, logger)
 			}
 			conclusion, failureLog = worker.waitForCI(ctx, ghClient, branch, logger)
-			evidence = append(evidence, prompt.VerificationRecord{
-				Command:  fmt.Sprintf("GitHub Actions checks on %s (after repair)", branch),
-				ExitCode: conclusionExitCode(conclusion),
-				Output:   strings.TrimSpace(conclusion + "\n" + failureLog),
-			})
+			evidence = append(evidence, remoteCheckRecord(branch+" (after repair)", conclusion, failureLog))
 			ciState = conclusion
 		} else {
 			ciState = conclusion
 		}
+		if pr.Number > 0 {
+			body := worker.renderIssuePRBody(ctx, target, issue, meta, profile, wtDir, branch, evidence)
+			if bodyErr := ghClient.EditPullRequestBody(ctx, pr.Number, body); bodyErr != nil {
+				logger.Printf("warning: rewrite the body of PR #%d after the CI wait: %v", pr.Number, bodyErr)
+			}
+		}
 	}
 
-	pr, err := worker.ensureTargetDraftPR(ctx, target, ghClient, issue, meta, profile, wtDir, branch, evidence)
-	if err != nil {
-		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "创建草稿 PR 失败。", err, logger)
-	}
-	if pr.URL != "" {
-		worker.comment(ctx, ghClient, issue.Number, fmt.Sprintf("已创建草稿 PR: %s", pr.URL), logger)
-	}
-	if ciState != "" && ciState != "success" {
+	if ciState != "" && ciState != "success" && ciState != "unknown" {
 		worker.comment(ctx, ghClient, issue.Number, fmt.Sprintf("草稿 PR 已创建，但远端检查结果为 %s。请人工确认后再合并。", ciState), logger)
 		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.NeedsHuman}, []string{target.Labels.Running, target.Labels.Done}, logger)
 		progress.Finish(ctx, "needs-human", fmt.Sprintf("远端检查结果 %s，需要人工确认", ciState))
@@ -1111,11 +1114,21 @@ func (worker *Worker) waitForCI(ctx context.Context, ghClient RepoGitHub, ref st
 		interval = 20 * time.Second
 	}
 	deadline := time.Now().Add(timeout)
+	grace := worker.Config.CINoChecksGrace
+	if grace < 0 {
+		grace = 0
+	}
+	started := time.Now()
 	for {
 		checks, err := ghClient.CheckRuns(ctx, ref)
 		if err != nil {
 			logger.Printf("warning: read checks for %s: %v", ref, err)
-		} else if len(checks) > 0 {
+		} else if len(checks) == 0 {
+			if time.Since(started) >= grace {
+				logger.Printf("no check runs appeared for %s within %s; nothing to verify remotely", ref, grace)
+				return "unknown", ""
+			}
+		} else {
 			pending := false
 			failed := ""
 			for _, check := range checks {
@@ -1246,12 +1259,35 @@ func (worker *Worker) ensureTargetDraftPR(ctx context.Context, target config.Rep
 	if existing != nil {
 		return *existing, nil
 	}
+	title := worker.pullRequestTitle(issue, profile)
+	return ghClient.CreateDraftPR(ctx, target.BaseBranch, branch, title, worker.renderIssuePRBody(ctx, target, issue, meta, profile, wtDir, branch, evidence))
+}
 
+// remoteCheckRecord turns a CI conclusion into an evidence row. "unknown" means
+// no workflow ran for the branch at all, so there is nothing to report as a pass.
+func remoteCheckRecord(branch, conclusion, failureLog string) prompt.VerificationRecord {
+	output := strings.TrimSpace(conclusion + "\n" + failureLog)
+	exitCode := conclusionExitCode(conclusion)
+	if conclusion == "unknown" {
+		exitCode = 0
+		output = strings.TrimSpace("no check runs appeared; nothing to verify remotely\n" + failureLog)
+	}
+	return prompt.VerificationRecord{
+		Command:  fmt.Sprintf("GitHub Actions checks on %s", branch),
+		ExitCode: exitCode,
+		Output:   output,
+	}
+}
+
+func (worker *Worker) pullRequestTitle(issue gh.Issue, profile config.ProfileConfig) string {
 	title := fmt.Sprintf("Automated task for issue #%d", issue.Number)
 	if profile.Mode != config.ProfileModeVersionSync && strings.TrimSpace(issue.Title) != "" {
 		title = fmt.Sprintf("Fix #%d: %s", issue.Number, strings.TrimSpace(issue.Title))
 	}
+	return title
+}
 
+func (worker *Worker) renderIssuePRBody(ctx context.Context, target config.RepoTarget, issue gh.Issue, meta metadata.IssueMetadata, profile config.ProfileConfig, wtDir, branch string, evidence []prompt.VerificationRecord) string {
 	var body strings.Builder
 	fmt.Fprintf(&body, "Automated task for issue #%d.\n\n", issue.Number)
 	if profile.ShouldCloseIssueOnMerge() {
@@ -1285,7 +1321,7 @@ func (worker *Worker) ensureTargetDraftPR(ctx context.Context, target config.Rep
 		Branch:  branch,
 	}))
 
-	return ghClient.CreateDraftPR(ctx, target.BaseBranch, branch, title, body.String())
+	return body.String()
 }
 
 func (worker *Worker) failTarget(ctx context.Context, target config.RepoTarget, ghClient RepoGitHub, issue gh.Issue, pendingLabel, profileName string, progress *progressTracker, message string, cause error, logger *logging.Logger) error {

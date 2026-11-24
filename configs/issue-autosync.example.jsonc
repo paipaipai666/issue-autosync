@@ -31,6 +31,14 @@
   "lease_ttl": "3h",
   "worker_id": "",
 
+  // The worker opens the draft PR right after the push, then polls its checks.
+  // If no workflow listens to this branch (a repo whose CI only runs on main),
+  // nothing appears within this grace period and the run finishes instead of
+  // blocking until ci_wait_timeout.
+  "ci_wait_timeout": "20m",
+  "ci_poll_interval": "20s",
+  "ci_no_checks_grace": "2m",
+
   // Daemon mode settings (`issue-autosync serve`)
   "server": {
     "listen": "127.0.0.1:8080",

@@ -24,6 +24,7 @@ const (
 	defaultTaskLogTimeout      = 10 * time.Minute
 	defaultCIWaitTimeout       = 20 * time.Minute
 	defaultCIPollInterval      = 20 * time.Second
+	defaultCINoChecksGrace     = 2 * time.Minute
 	defaultLeaseTTL            = 3 * time.Hour
 	defaultServerListen        = "127.0.0.1:8080"
 	defaultWebhookPath         = "/webhook/github"
@@ -137,6 +138,7 @@ type Config struct {
 	TaskLogTimeout      time.Duration
 	CIWaitTimeout       time.Duration
 	CIPollInterval      time.Duration
+	CINoChecksGrace     time.Duration
 	LeaseTTL            time.Duration
 	WorkerID            string
 	PiCommand           string
@@ -250,6 +252,10 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	ciNoChecksGrace, err := parseDurationEnv(getenv, "AUTOSYNC_CI_NO_CHECKS_GRACE", defaultCINoChecksGrace)
+	if err != nil {
+		return Config{}, err
+	}
 	leaseTTL, err := parseDurationEnv(getenv, "AUTOSYNC_LEASE_TTL", defaultLeaseTTL)
 	if err != nil {
 		return Config{}, err
@@ -351,6 +357,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		TaskLogTimeout:      defaultTaskLogTimeout,
 		CIWaitTimeout:       ciWaitTimeout,
 		CIPollInterval:      ciPollInterval,
+		CINoChecksGrace:     ciNoChecksGrace,
 		LeaseTTL:            leaseTTL,
 		WorkerID:            value(getenv, "AUTOSYNC_WORKER_ID", defaultWorkerID()),
 		PiCommand:           value(getenv, "AUTOSYNC_PI_COMMAND", "pi"),
@@ -448,6 +455,7 @@ type rawFileConfig struct {
 	TaskLogTimeout      string                      `json:"task_log_timeout"`
 	CIWaitTimeout       string                      `json:"ci_wait_timeout"`
 	CIPollInterval      string                      `json:"ci_poll_interval"`
+	CINoChecksGrace     string                      `json:"ci_no_checks_grace"`
 	LeaseTTL            string                      `json:"lease_ttl"`
 	WorkerID            string                      `json:"worker_id"`
 	PiCommand           string                      `json:"pi_command"`
@@ -598,6 +606,10 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	ciNoChecksGrace, err := parsePositiveDuration("ci_no_checks_grace", raw.CINoChecksGrace, defaultCINoChecksGrace)
+	if err != nil {
+		return Config{}, err
+	}
 	staleTimeout, err := parsePositiveDuration("stale_running_timeout", raw.StaleRunningTimeout, defaultStaleRunningTimeout)
 	if err != nil {
 		return Config{}, err
@@ -724,6 +736,7 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 		TaskLogTimeout:      taskLogTimeout,
 		CIWaitTimeout:       ciWaitTimeout,
 		CIPollInterval:      ciPollInterval,
+		CINoChecksGrace:     ciNoChecksGrace,
 		LeaseTTL:            leaseTTL,
 		WorkerID:            fallbackString(raw.WorkerID, defaultWorkerID()),
 		PiCommand:           fallbackString(raw.PiCommand, "pi"),

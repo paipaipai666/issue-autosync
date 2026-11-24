@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.4
+
+### Fixed
+
+- The worker opened the draft PR only after polling CI, but most workflows start on `pull_request`, so a branch push triggered nothing and the poll burned the full `ci_wait_timeout` before the PR could exist. The PR is now created right after the push, and its body is rewritten with the check results once they settle.
+- A branch that no workflow listens to no longer blocks: if no check run appears within `ci_no_checks_grace` (default `2m`), the worker records `no check runs appeared; nothing to verify remotely` and finishes instead of waiting out `ci_wait_timeout`.
+
 ## 0.5.3
 
 ### Added
