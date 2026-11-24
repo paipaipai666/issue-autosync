@@ -131,7 +131,7 @@ func Validate(nodes []Node, outcome Outcome, agent string) error {
 	if outcome != OutcomeDraftPR && outcome != OutcomeReport && outcome != OutcomeNone {
 		add("unknown outcome %q; use draft_pr, report, or none", outcome)
 	}
-	if outcome == OutcomeDraftPR && !hasEvidenceRun(nodes) {
+	if outcome == OutcomeDraftPR && !HasEvidenceRun(nodes) {
 		add("a draft_pr workflow needs at least one run node with evidence: true")
 	}
 	if budget := nodeBudget(nodes); budget > MaxNodeBudget {
@@ -287,19 +287,21 @@ func untilProduced(node Node, until Until) bool {
 	}
 	switch until {
 	case UntilGatePassed:
-		return hasEvidenceRun(node.Nodes)
+		return HasEvidenceRun(node.Nodes)
 	case UntilLastPassed:
 		return true
 	}
 	return false
 }
 
-func hasEvidenceRun(nodes []Node) bool {
+// HasEvidenceRun reports whether any node in the tree records verification
+// evidence. A workflow without one can reach its outcome without proving anything.
+func HasEvidenceRun(nodes []Node) bool {
 	for _, node := range nodes {
 		if node.Type == NodeRun && node.Evidence && len(node.Run) > 0 {
 			return true
 		}
-		if len(node.Nodes) > 0 && hasEvidenceRun(node.Nodes) {
+		if len(node.Nodes) > 0 && HasEvidenceRun(node.Nodes) {
 			return true
 		}
 	}

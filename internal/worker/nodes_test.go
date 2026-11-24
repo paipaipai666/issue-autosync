@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,11 @@ import (
 )
 
 func runWorkflowProfile(t *testing.T, profile config.ProfileConfig, issueNumber int) (*fakeRepoGH, *fakeWorkspace, *fakeAgent, []string) {
+	t.Helper()
+	return runWorkflowProfileWith(t, profile, issueNumber, true)
+}
+
+func runWorkflowProfileWith(t *testing.T, profile config.ProfileConfig, issueNumber int, inRepo bool) (*fakeRepoGH, *fakeWorkspace, *fakeAgent, []string) {
 	t.Helper()
 	cfg, target := testTargetConfig(t)
 	cfg.Profiles["custom"] = profile
@@ -31,9 +37,17 @@ func runWorkflowProfile(t *testing.T, profile config.ProfileConfig, issueNumber 
 	})
 	ws := newFakeWorkspace(t.TempDir())
 	ws.diffStatVal = " config.go | 5 +++--\n 1 file changed"
-	ws.setupHook = func(_ int, wtDir string) {
-		_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
-		_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["echo ok"]}`), 0o644)
+	ws.setupHook = nil
+	if inRepo {
+		target.AllowInRepoConfig = true
+		cfg.Repos = []config.RepoTarget{target}
+		ws.setupHook = func(_ int, wtDir string) {
+			_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
+			_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["echo ok"]}`), 0o644)
+		}
+	} else {
+		target.AllowInRepoConfig = false
+		cfg.Repos = []config.RepoTarget{target}
 	}
 	ag := &fakeAgent{sessionID: "sess-1"}
 	var verifyCalls []string
@@ -83,6 +97,44 @@ func TestWorkflowNodesDriveTheRun(t *testing.T) {
 	}
 	if !strings.Contains(prs[0].Body, "go test ./...") || !strings.Contains(prs[0].Body, "## Verification") {
 		t.Fatalf("PR body missing recorded evidence:\n%s", prs[0].Body)
+	}
+}
+
+func TestWorkflowNodesSatisfyTheGateRequirement(t *testing.T) {
+	profile := config.ProfileConfig{
+		Mode:    config.ProfileModeGeneral,
+		Outcome: workflow.OutcomeDraftPR,
+		Nodes: []workflow.Node{
+			{ID: "draft", Type: workflow.NodeAgent, Prompt: "实现任务。"},
+			{ID: "check", Type: workflow.NodeRun, Run: []string{"go test ./..."}, Evidence: true},
+		},
+	}
+	fakeGH, ws, _, _ := runWorkflowProfileWith(t, profile, 74, false)
+
+	if !ws.committed[74] {
+		t.Fatalf("a workflow with its own evidence run must not be refused for lacking verify_commands; labels=%v", fakeGH.issues[74].Labels)
+	}
+}
+
+func TestWorkflowNodesWithoutEvidenceRunAreRefused(t *testing.T) {
+	profile := config.ProfileConfig{
+		Mode:    config.ProfileModeGeneral,
+		Outcome: workflow.OutcomeDraftPR,
+		Nodes: []workflow.Node{
+			{ID: "draft", Type: workflow.NodeAgent, Prompt: "实现任务。"},
+			{ID: "review", Type: workflow.NodeAgent, Preset: workflow.PresetReview},
+		},
+	}
+	fakeGH, ws, ag, _ := runWorkflowProfileWith(t, profile, 75, false)
+
+	if len(ag.calls) != 0 {
+		t.Fatalf("a workflow with no evidence run must be refused before the agent starts, got %d calls", len(ag.calls))
+	}
+	if ws.committed[75] {
+		t.Fatalf("a workflow with no evidence run must not land")
+	}
+	if !slices.ContainsFunc(fakeGH.issues[75].Labels, func(l gh.Label) bool { return l.Name == "auto-sync-failed" }) {
+		t.Fatalf("expected auto-sync-failed, got %v", fakeGH.issues[75].Labels)
 	}
 }
 
