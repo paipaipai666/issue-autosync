@@ -1350,6 +1350,9 @@ func (worker *Worker) renderIssuePRBody(ctx context.Context, target config.RepoT
 			fmt.Fprintf(&body, "\n### Upstream commits\n\n```\n%s\n```\n", summary)
 		}
 	}
+	if findings := readFindings(filepath.Join(worker.Config.LogDir, "findings"), issue.Number); findings != "" {
+		body.WriteString("\n### Review findings\n\n" + findings + "\n")
+	}
 	if stat := worker.Workspace.DiffStatIn(ctx, wtDir, target.BaseBranch); stat != "" {
 		fmt.Fprintf(&body, "\n### Diff summary\n\n```\n%s\n```\n", stat)
 	}

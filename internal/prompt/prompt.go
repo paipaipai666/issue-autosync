@@ -76,6 +76,8 @@ type TaskPromptOptions struct {
 	TaskLogRepeated    int
 	Verification       []VerificationRecord
 	CIFailure          string
+	Focus              string
+	ReviewFindings     string
 }
 
 var defaultPstackReadFiles = []string{
@@ -339,10 +341,12 @@ func BuildReview(opts TaskPromptOptions) string {
 	if base == "" {
 		base = "fork/main"
 	}
-	lines := []string{
-		"You are the independent reviewer for an automated GitHub issue task in this repository.",
-		"",
+	focus, narrow := LookupFocus(opts.Focus)
+	intro := "You are the independent reviewer for an automated GitHub issue task in this repository."
+	if narrow {
+		intro = "You are one of the independent reviewers for an automated GitHub issue task in this repository. Your focus is narrow on purpose."
 	}
+	lines := []string{intro, ""}
 	lines = append(lines, taskHeaderLines(opts)...)
 
 	if !isVersionSync(opts.Mode) && strings.TrimSpace(opts.IssueBody) != "" {
@@ -396,7 +400,14 @@ func BuildReview(opts TaskPromptOptions) string {
 		)
 	}
 
-	if isVersionSync(opts.Mode) {
+	if narrow {
+		lines = append(lines, "Narrow focus: "+focus.Title, "")
+		for _, line := range focus.Lines {
+			lines = append(lines, "- "+line)
+		}
+		lines = append(lines, "")
+		lines = append(lines, reportOnlyLines()...)
+	} else if isVersionSync(opts.Mode) {
 		lines = append(lines,
 			"Review the changed files as a skeptical maintainer. Look for real defects, missing tests, generated-file drift, and stale documentation or version references that the implementation forgot.",
 			"Check the user-facing surfaces specifically: README badges and compatibility tables, CHANGELOG, package.json, docs/fork status and audit counts, and both language versions of user-facing docs.",
@@ -415,11 +426,15 @@ func BuildReview(opts TaskPromptOptions) string {
 		}
 	}
 
-	lines = append(lines,
-		"Fix concrete problems directly in the working tree. Do not expand the task goal.",
-		"If you find nothing worth fixing, do not make unrelated edits.",
-		"Do not modify `.dsh-task-log.md`, commit, push, force-push, merge, or change the base branch. The worker handles Git and task logging.",
-	)
+	if narrow {
+		lines = append(lines, "Everything you report is handed to the node that applies the fixes; you never edit the tree yourself.")
+	} else {
+		lines = append(lines,
+			"Fix concrete problems directly in the working tree. Do not expand the task goal.",
+			"If you find nothing worth fixing, do not make unrelated edits.",
+		)
+	}
+	lines = append(lines, "Do not modify `.dsh-task-log.md`, commit, push, force-push, merge, or change the base branch. The worker handles Git and task logging.")
 	lines = append(lines, workingRulesWithDecision(opts.DecisionFile, isVersionSync(opts.Mode))...)
 	return strings.Join(lines, "\n")
 }

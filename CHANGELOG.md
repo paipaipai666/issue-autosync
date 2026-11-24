@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.7
+
+### Changed
+
+- The review pass is now three narrow reviewers with one focus each — `runtime` (dependency and runtime drift), `port` (generated tree and port layer), and `evidence` (whether the recorded gates actually prove the change) — followed by an `apply-review` node that applies what they reported. One reviewer that both judges and fixes shares its own blind spots and spends one context on everything; three readers with disjoint checklists and no write access no longer do.
+- A review node may set `focus` (`preset: review` only) to run one of those checklists. An unknown focus, a focus on any other preset, and `focus` combined with a custom `prompt` are rejected at load time.
+- Findings are printed as a single `<findings>` block with `severity`/`file`/`claim`/`proof`, stored under `<log_dir>/findings/` with mode `0600` outside the repository, passed to `apply-review`, and listed by severity in the draft PR body. `<findings>none</findings>` is the clean answer; a missing block is logged as a warning and is not treated as approval.
+
+### Security
+
+- A focus node's tree digest must be unchanged across the run. A reviewer that edits, creates, or deletes a file now fails the task with `narrow review node "<id>" changed the working tree; reviewers report findings instead of editing` and no pull request is opened, so "report only" is a property of the engine rather than a sentence in the prompt.
+
 ## 0.5.6
 
 ### Security

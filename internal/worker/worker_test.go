@@ -820,8 +820,8 @@ func TestGeneralIssueEndToEnd(t *testing.T) {
 	}
 
 	// Verify agent env stripped host GH_TOKEN and received maintainer notes + in-repo verify command hint.
-	if len(ag.calls) != 3 { // impl, review, task-log
-		t.Fatalf("expected 3 agent calls, got %d", len(ag.calls))
+	if len(ag.calls) != 6 { // impl, three narrow reviews, apply-review, task-log
+		t.Fatalf("expected 6 agent calls, got %d", len(ag.calls))
 	}
 	joinedEnv := strings.Join(ag.calls[0].Options.Env, "\n")
 	if strings.Contains(joinedEnv, "GH_TOKEN=super-secret-host-token") {
@@ -971,8 +971,8 @@ func TestVerifyGateSelfHealAndFailure(t *testing.T) {
 		if attempts != 2 || !gh.HasLabel(fakeGH.issues[10], "auto-sync-done") {
 			t.Fatalf("expected 2 verify attempts and done label, attempts=%d labels=%+v", attempts, fakeGH.issues[10].Labels)
 		}
-		if len(ag.calls) != 4 { // impl, verify-fix, review, task-log
-			t.Fatalf("expected 4 agent calls including verify-fix, got %d", len(ag.calls))
+		if len(ag.calls) != 7 { // impl, verify-fix, three narrow reviews, apply-review, task-log
+			t.Fatalf("expected 7 agent calls including verify-fix, got %d", len(ag.calls))
 		}
 		if !strings.Contains(ag.calls[1].Prompt, "FAIL TestConfig") {
 			t.Fatalf("verify-fix prompt missing failure detail:\n%s", ag.calls[1].Prompt)

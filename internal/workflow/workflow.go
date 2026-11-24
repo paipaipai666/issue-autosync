@@ -70,11 +70,12 @@ const (
 type Preset string
 
 const (
-	PresetInitial   Preset = "initial"
-	PresetReview    Preset = "review"
-	PresetTaskLog   Preset = "task_log"
-	PresetVerifyFix Preset = "verify_fix"
-	PresetCIRepair  Preset = "ci_repair"
+	PresetInitial     Preset = "initial"
+	PresetReview      Preset = "review"
+	PresetTaskLog     Preset = "task_log"
+	PresetVerifyFix   Preset = "verify_fix"
+	PresetCIRepair    Preset = "ci_repair"
+	PresetApplyReview Preset = "apply_review"
 )
 
 type TimeoutAction struct {
@@ -95,6 +96,7 @@ type Node struct {
 	OnFailure   FailureMode    `json:"on_failure,omitempty"`
 	Session     string         `json:"session,omitempty"`
 	Preset      Preset         `json:"preset,omitempty"`
+	Focus       string         `json:"focus,omitempty"`
 	Prompt      string         `json:"prompt,omitempty"`
 	Run         []string       `json:"run,omitempty"`
 	Evidence    bool           `json:"evidence,omitempty"`
@@ -178,6 +180,17 @@ func validateNode(node Node, depth int, label, agent string, sessions map[string
 		}
 		if node.Preset != "" && strings.TrimSpace(node.Prompt) != "" {
 			add("%s: cannot set both preset and prompt", label)
+		}
+		if node.Focus != "" {
+			if node.Preset != PresetReview {
+				add("%s: focus requires preset review", label)
+			}
+			if strings.TrimSpace(node.Prompt) != "" {
+				add("%s: a focus node takes its prompt from the focus, not a custom prompt", label)
+			}
+			if !validFocusID(node.Focus) {
+				add("%s: focus must be a lowercase slug of at most 32 characters", label)
+			}
 		}
 		validateSession(node, label, agent, sessions, add)
 	case NodeRun:
@@ -328,6 +341,22 @@ func nodeBudget(nodes []Node) int {
 	return total
 }
 
+func validFocusID(focus string) bool {
+	if len(focus) == 0 || len(focus) > 32 {
+		return false
+	}
+	for index, char := range focus {
+		switch {
+		case char >= 'a' && char <= 'z':
+		case char >= '0' && char <= '9' && index > 0:
+		case char == '-' && index > 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func knownGuard(guard Guard) bool {
 	switch guard {
 	case GuardAlways, GuardTreeChanged, GuardGateFailed, GuardLastFailed, GuardAttemptGT1:
@@ -338,7 +367,7 @@ func knownGuard(guard Guard) bool {
 
 func knownPreset(preset Preset) bool {
 	switch preset {
-	case PresetInitial, PresetReview, PresetTaskLog, PresetVerifyFix, PresetCIRepair:
+	case PresetInitial, PresetReview, PresetTaskLog, PresetVerifyFix, PresetCIRepair, PresetApplyReview:
 		return true
 	}
 	return false

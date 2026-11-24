@@ -27,7 +27,7 @@ When spawning any coding agent, the worker strips host GitHub/SSH credentials (`
 
 `issue-autosync` supports three task modes out of the box and can watch multiple repositories and label routes via a JSON/JSONC configuration file (`--config /etc/issue-autosync.jsonc` or `AUTOSYNC_CONFIG=/etc/issue-autosync.jsonc`):
 
-- **`general` (built-in)**: handles ordinary bugfix/feature issues with no required `dsh-task` JSON block. Reads the issue title, body, and maintainer comments, runs the agent in an isolated per-issue `git worktree`, reviews the diff, runs `verify_commands`, and creates a draft PR referencing `Closes #<number>`.
+- **`general` (built-in)**: handles ordinary bugfix/feature issues with no required `dsh-task` JSON block. Reads the issue title, body, and maintainer comments, runs the agent in an isolated per-issue `git worktree`, runs `verify_commands`, sends the diff to three narrow reviewers that only report, applies their findings, and creates a draft PR referencing `Closes #<number>`.
 - **`pstack-sync` (built-in, `version-sync` mode)**: watches `pstack-update` issues containing `<!-- dsh-task {"current":"...","latest":"...","commit":"..."} -->` metadata, checks out the target commit in `upstream/cursor-plugins`, automatically installs workspace dependencies offline-first when `pnpm-lock.yaml` is present without `node_modules`, includes an upstream commit log summary in the Draft PR body, and executes the port procedure.
 - **`investigate` (built-in, read-only mode)**: analyzes bug reports, questions, or performance regressions in an isolated worktree without creating commits, pushing branches, or opening PRs. The agent writes its findings to `.dsh-report.md`, and the worker posts the formatted analysis back to the GitHub issue.
 
@@ -61,7 +61,7 @@ Four node types, and nothing else:
 
 | `type` | What the engine guarantees | Required | Optional |
 | --- | --- | --- | --- |
-| `agent` | Own session (unless `session` says otherwise), decision-file handling, exit code, a tree digest before and after, and whether the session actually resumed | — | `prompt`, `preset` (`initial`/`review`/`verify_fix`/`task_log`), `session` (`new`/`resume`/`previous`/earlier node id) |
+| `agent` | Own session (unless `session` says otherwise), decision-file handling, exit code, a tree digest before and after, and whether the session actually resumed | — | `prompt`, `preset` (`initial`/`review`/`verify_fix`/`task_log`/`apply_review`), `focus` (`review` only), `session` (`new`/`resume`/`previous`/earlier node id) |
 | `run` | Runs `run` in order, records every exit code and output tail, aborts on the first non-zero | `run` | `evidence` (non-zero counts as a gate failure), `on_failure` (`stop`/`continue`) |
 | `approval` | Posts `question`, moves the issue to `needs-human`, and stops before landing | `question` | — |
 | `loop` | Bounded by `max`, evaluates `until` after each pass, and applies a required `on_exhausted` disposition | `max`, `until`, `on_exhausted`, `nodes` | — |
@@ -92,6 +92,36 @@ The issue gets the failed label, the comment above, and no branch or PR. This is
 | The profile | `verify_commands` on that profile in the server config |
 
 Read-only analysis does not need a gate: the `investigate` profile is exempt because it posts a report instead of a change. If a task genuinely cannot be verified, move it to `investigate` rather than deleting the gate.
+
+### Narrow review nodes report, they do not edit
+
+One reviewer that both judges the diff and fixes it shares its own blind spots, so the built-in pipeline now runs three reviewers with one focus each — `runtime` (dependency and runtime drift), `port` (generated tree and port layer), and `evidence` (the recorded gates actually prove the change) — followed by one `apply-review` node that applies what they reported. A profile may use the same shape:
+
+```jsonc
+"nodes": [
+  { "id": "implement", "type": "agent", "preset": "initial" },
+  { "id": "gate", "type": "run", "run": ["pnpm test"], "evidence": true },
+  { "id": "review-runtime", "type": "agent", "preset": "review", "focus": "runtime" },
+  { "id": "review-port", "type": "agent", "preset": "review", "focus": "port" },
+  { "id": "review-evidence", "type": "agent", "preset": "review", "focus": "evidence" },
+  { "id": "apply-review", "type": "agent", "preset": "apply_review", "session": "resume" }
+]
+```
+
+`focus` is only valid on `preset: review` and cannot be combined with a custom `prompt`; an unknown focus name is rejected at load time, not silently ignored.
+
+The engine enforces the split, not the prompt: a focus node's tree digest must be identical before and after it runs. A reviewer that edits, creates, or deletes a file fails the task with `narrow review node "<id>" changed the working tree; reviewers report findings instead of editing`, and no pull request is opened. Each reviewer answers in one block at the end of its reply:
+
+```
+<findings>
+- severity: high|medium|low
+  file: path:line
+  claim: what is wrong
+  proof: the command or read that shows it
+</findings>
+```
+
+`<findings>none</findings>` is the clean answer. A reply with no block at all is logged as a warning and is not treated as approval. Findings are written to `<log_dir>/findings/<issue>-<node>.md` (`0600`, outside the repository), passed verbatim to `apply-review`, and listed by severity in the draft PR body, so the maintainer can re-run the `proof` instead of trusting the reviewer.
 
 ### In-repo overrides
 
