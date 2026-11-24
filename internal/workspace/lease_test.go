@@ -105,6 +105,26 @@ func TestFencedPushRejectsASupersededWorker(t *testing.T) {
 	}
 }
 
+func TestReleaseSucceedsAfterAFencedPush(t *testing.T) {
+	tmp, first, _ := leaseClones(t)
+	ctx := context.Background()
+	mgr := leaseManager(tmp)
+	lease, ok, err := mgr.AcquireLease(ctx, first, 17, "w1", 3*time.Hour, time.Now())
+	if err != nil || !ok {
+		t.Fatalf("AcquireLease = (%v, %v), want held", ok, err)
+	}
+	runGit(t, first, "branch", "auto/issue-17")
+	if err := mgr.PushBranchFenced(ctx, first, "auto/issue-17", lease); err != nil {
+		t.Fatalf("PushBranchFenced: %v", err)
+	}
+	if err := mgr.ReleaseLease(ctx, first, lease); err != nil {
+		t.Fatalf("releasing after our own fenced push failed: %v", err)
+	}
+	if next, held, err := mgr.AcquireLease(ctx, first, 17, "w2", time.Hour, time.Now()); err != nil || !held {
+		t.Fatalf("the lease survived its own release: next=%v held=%v err=%v", next.Ref, held, err)
+	}
+}
+
 func TestReleaseLeaseKeepsTheNewHolder(t *testing.T) {
 	tmp, first, second := leaseClones(t)
 	ctx := context.Background()

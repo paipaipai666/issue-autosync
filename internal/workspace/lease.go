@@ -164,10 +164,11 @@ func (manager *Manager) ReleaseLease(ctx context.Context, dir string, lease Leas
 
 // PushBranchFenced pushes the task branch only while the worker still holds its
 // lease. Git cannot check an unrelated ref with --force-with-lease, so the fence
-// is an atomic push of two refs: the branch and a lease commit that descends from
-// the sha this worker holds. If another worker took the lease over, the lease
-// update is not a fast-forward and the remote rejects the whole push, which means
-// the branch never lands.
+// is an atomic push of two refs: the branch and the lease commit this worker
+// holds. While the lease is still ours the second ref is already up to date, so
+// it adds no work; once another worker took over, that ref moved and our push
+// becomes a non-fast-forward, which makes the remote reject the branch too. The
+// lease is not extended, so a later release can still name the sha it holds.
 func (manager *Manager) PushBranchFenced(ctx context.Context, dir, branch string, lease Lease) error {
 	if err := ValidateBranchName(branch); err != nil {
 		return err
@@ -175,28 +176,13 @@ func (manager *Manager) PushBranchFenced(ctx context.Context, dir, branch string
 	if lease.Ref == "" || lease.SHA == "" {
 		return manager.PushBranchIn(ctx, dir, branch)
 	}
-	next, err := manager.extendAt(ctx, dir, lease, time.Now())
-	if err != nil {
-		return err
-	}
 	_, pushErr := manager.gitRemoteAt(ctx, dir, "push", "--atomic", "origin",
-		branch+":refs/heads/"+branch, next+":"+lease.Ref)
+		branch+":refs/heads/"+branch, lease.SHA+":"+lease.Ref)
 	return classifyRejection(pushErr)
 }
 
 func (manager *Manager) commitAt(ctx context.Context, dir, message string) (string, error) {
 	out, err := manager.gitAt(ctx, dir, "commit-tree", emptyTreeSHA, "-m", message)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(out), nil
-}
-
-// extendAt builds a lease commit whose parent is the sha this worker holds, so
-// the remote accepts it only as a fast-forward from the current lease value.
-func (manager *Manager) extendAt(ctx context.Context, dir string, lease Lease, now time.Time) (string, error) {
-	message := RenderLeaseMessage(lease.Owner, lease.Nonce, now.AddDate(0, 0, 0))
-	out, err := manager.gitAt(ctx, dir, "commit-tree", emptyTreeSHA, "-p", lease.SHA, "-m", message)
 	if err != nil {
 		return "", err
 	}
