@@ -72,6 +72,8 @@ Guards on any node: `when: always` (default) / `tree_changed` / `gate_failed` / 
 
 The engine still enforces the parts that must not be configurable: a `draft_pr` workflow needs at least one `evidence: true` run, an `approval` must sit before landing, landing re-checks the tree digest and reruns the gate if the tree moved after the last green run, and an empty diff is never turned into a PR. A profile that declares both `nodes` and `instructions` is rejected at load time rather than guessing which one wins.
 
+A workflow that pauses (`approval`, or `on_exhausted.then: pause`) records where it stopped in the issue body as `pending`, so a maintainer reply can be matched to the node that asked. A resumed run replays the list from the top: agent nodes reuse their recorded session and continue the same conversation, while gate nodes run again because landing needs a digest from this run.
+
 ### Upgrade note: a profile without a gate now fails instead of finishing unverified
 
 Until `0.5.1`, a non-investigate profile with an empty `verify_commands` ran the agent, opened a draft PR, and moved the issue to `done` with no verification at all — the PR body only said "gate passed (0 checks)". From `0.5.1` the worker refuses that task before the agent starts:

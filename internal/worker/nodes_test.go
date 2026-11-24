@@ -111,6 +111,9 @@ func TestWorkflowApprovalPausesBeforeLanding(t *testing.T) {
 	if !strings.Contains(joined, "确认可以落地吗？") {
 		t.Fatalf("comments missing the approval question:\n%s", joined)
 	}
+	if !strings.Contains(fakeGH.issues[72].Body, `"pending":"confirm"`) {
+		t.Fatalf("issue body missing the checkpoint:\n%s", fakeGH.issues[72].Body)
+	}
 }
 
 func TestWorkflowOutcomeNoneSkipsPullRequest(t *testing.T) {

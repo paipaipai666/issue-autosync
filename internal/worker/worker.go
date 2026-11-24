@@ -613,7 +613,25 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "自动化流程执行失败。", execErr, logger)
 	}
 	if execResult.Paused {
+		meta.Pending = execResult.Pending
+		body := metadata.UpsertIssueMetadata(issue.Body, meta)
+		if err := ghClient.EditIssueBody(ctx, issue.Number, body); err != nil {
+			logger.Printf("warning: record pause checkpoint for %s issue #%d: %v", target.Repo, issue.Number, err)
+		} else {
+			issue.Body = body
+			logger.Printf("paused at %s", execResult.Pending)
+		}
 		return nil
+	}
+	if meta.Pending != "" {
+		meta.Pending = ""
+		if body := metadata.UpsertIssueMetadata(issue.Body, meta); body != issue.Body {
+			if err := ghClient.EditIssueBody(ctx, issue.Number, body); err != nil {
+				logger.Printf("warning: clear pause checkpoint for %s issue #%d: %v", target.Repo, issue.Number, err)
+			} else {
+				issue.Body = body
+			}
+		}
 	}
 	evidence := make([]prompt.VerificationRecord, 0, len(execResult.Evidence))
 	for _, item := range execResult.Evidence {

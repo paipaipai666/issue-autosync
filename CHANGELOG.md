@@ -9,6 +9,7 @@
 - `internal/workflow` validates a workflow before it runs: at least one `evidence: true` run for `draft_pr`, `approval` before landing, `session` references only point backwards at agent nodes, `retry` requires a maintainer reply, rollback commands may not touch the remote, static budget and nesting limits, and a `pi` agent rejects any stateful session.
 - Per-node sessions are stored in the issue body as `nodes`; `pending` records where a paused workflow stopped. The legacy `session` field still works.
 - `loop` exhaustion can run rollback commands, then pause, retry, proceed, or fail — a loop that hits its cap never exits silently.
+- A paused workflow records its stop point in the issue body as `pending`, and the checkpoint is cleared once the run lands.
 
 ### Changed
 
