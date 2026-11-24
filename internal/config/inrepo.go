@@ -44,6 +44,17 @@ type InRepoConfig struct {
 	Profiles           map[string]InRepoProfileOverride `json:"profiles,omitempty"`
 }
 
+// InRepoConfigCandidates returns the file names an in-repo config may use, in
+// the order they are tried.
+func InRepoConfigCandidates() []string {
+	return append([]string(nil), inRepoConfigCandidates...)
+}
+
+// ParseInRepoConfig parses in-repo config bytes from any source.
+func ParseInRepoConfig(data []byte) (InRepoConfig, error) {
+	return parseInRepoConfig(data)
+}
+
 // LoadInRepoConfig loads the first present in-repo config file from worktreeDir.
 func LoadInRepoConfig(worktreeDir string) (InRepoConfig, bool, error) {
 	if strings.TrimSpace(worktreeDir) == "" {

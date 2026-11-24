@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.6
+
+### Security
+
+- The in-repo governance file (`.github/issue-autosync.jsonc`) is now read from `origin/<base_branch>` instead of the worktree. A task could previously add that file to its own pull request with `"verify_commands": ["true"]` and land behind a gate that can only pass; the worktree copy is now ignored and logged, and only a config already merged to the base branch can change the gate. See the README section "In-repo overrides".
+
 ## 0.5.5
 
 ### Fixed

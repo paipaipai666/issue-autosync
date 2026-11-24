@@ -249,7 +249,7 @@ func (worker *Worker) ProcessTargetPRFeedback(ctx context.Context, target config
 	}()
 
 	if target.AllowInRepoConfig {
-		inRepo, found, cfgErr := config.LoadInRepoConfig(wtDir)
+		inRepo, found, cfgErr := worker.loadInRepoConfig(ctx, target, wtDir, logger)
 		if cfgErr != nil {
 			return failPR("仓库内配置文件校验失败。", cfgErr)
 		}

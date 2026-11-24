@@ -156,6 +156,30 @@ func (manager *Manager) EnsureBaseRepo(ctx context.Context, target config.RepoTa
 	return baseDir, nil
 }
 
+// BaseFile reads relPath from origin/<target.BaseBranch>, ignoring the worktree.
+//
+// Nothing a task does to its own worktree may change the governance files that
+// decide whether the task is allowed to land, so those reads go through here.
+func (manager *Manager) BaseFile(ctx context.Context, target config.RepoTarget, relPath string) ([]byte, bool, error) {
+	if err := ValidateRelativeSubpath(relPath); err != nil {
+		return nil, false, fmt.Errorf("base file: %w", err)
+	}
+	if err := ValidateBranchName(target.BaseBranch); err != nil {
+		return nil, false, fmt.Errorf("base branch: %w", err)
+	}
+	baseDir := manager.BaseRepoDir(target)
+	ref := "refs/remotes/origin/" + target.BaseBranch
+	spec := ref + ":" + relPath
+	if _, err := manager.gitAt(ctx, baseDir, "cat-file", "-e", spec); err != nil {
+		return nil, false, nil
+	}
+	out, err := manager.gitAt(ctx, baseDir, "show", spec)
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s from %s: %w", relPath, target.BaseBranch, err)
+	}
+	return []byte(out), true, nil
+}
+
 // PrepareWorktree creates a fresh per-issue worktree branched from origin/<target.BaseBranch>.
 func (manager *Manager) PrepareWorktree(ctx context.Context, target config.RepoTarget, issueNumber int, branch, upstreamSubmodule, upstreamCommit string) (string, error) {
 	if err := ValidateBranchName(branch); err != nil {

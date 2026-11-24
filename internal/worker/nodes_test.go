@@ -2,8 +2,6 @@ package worker
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -41,10 +39,7 @@ func runWorkflowProfileWith(t *testing.T, profile config.ProfileConfig, issueNum
 	if inRepo {
 		target.AllowInRepoConfig = true
 		cfg.Repos = []config.RepoTarget{target}
-		ws.setupHook = func(_ int, wtDir string) {
-			_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
-			_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["echo ok"]}`), 0o644)
-		}
+		setInRepoConfig(ws, `{"verify_commands":["echo ok"]}`)
 	} else {
 		target.AllowInRepoConfig = false
 		cfg.Repos = []config.RepoTarget{target}

@@ -371,6 +371,7 @@ type fakeWorkspace struct {
 	upstreamSummaryVal string
 	leaseHeld          bool
 	leases             map[int]wslease.Lease
+	baseFiles          map[string][]byte
 }
 
 func newFakeWorkspace(root string) *fakeWorkspace {
@@ -386,12 +387,22 @@ func newFakeWorkspace(root string) *fakeWorkspace {
 		committed:   make(map[int]bool),
 		prCommitted: make(map[int]bool),
 		leases:      make(map[int]wslease.Lease),
+		baseFiles:   make(map[string][]byte),
 	}
-	ws.setupHook = func(_ int, wtDir string) {
-		_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
-		_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["echo ok"]}`), 0o644)
-	}
+	ws.setupHook = nil
+	setInRepoConfig(ws, `{"verify_commands":["echo ok"]}`)
 	return ws
+}
+
+// setInRepoConfig seeds the governance file on the base branch, which is the
+// only place the worker reads it from.
+func setInRepoConfig(ws *fakeWorkspace, body string) {
+	ws.baseFiles[filepath.Join(".github", "issue-autosync.jsonc")] = []byte(body)
+}
+
+// clearInRepoConfig models a deployment with no in-repo governance file.
+func clearInRepoConfig(ws *fakeWorkspace) {
+	delete(ws.baseFiles, filepath.Join(".github", "issue-autosync.jsonc"))
 }
 
 func (w *fakeWorkspace) PrepareWorktree(_ context.Context, _ config.RepoTarget, issueNumber int, _, _, _ string) (string, error) {
@@ -495,6 +506,16 @@ func (w *fakeWorkspace) PushBranchIn(_ context.Context, worktreeDir, branch stri
 
 func (w *fakeWorkspace) EnsureBaseRepo(_ context.Context, _ config.RepoTarget) (string, error) {
 	return w.root, nil
+}
+
+func (w *fakeWorkspace) BaseFile(_ context.Context, _ config.RepoTarget, relPath string) ([]byte, bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	data, ok := w.baseFiles[relPath]
+	if !ok {
+		return nil, false, nil
+	}
+	return append([]byte(nil), data...), true, nil
 }
 
 func (w *fakeWorkspace) AcquireLease(_ context.Context, _ string, issueNumber int, owner string, ttl time.Duration, now time.Time) (wslease.Lease, bool, error) {
@@ -614,6 +635,7 @@ func TestUngatedProfileFailsBeforeRunningTheAgent(t *testing.T) {
 
 	ws := newFakeWorkspace(t.TempDir())
 	ws.setupHook = nil
+	clearInRepoConfig(ws)
 	ag := &fakeAgent{}
 
 	w := &Worker{
@@ -691,10 +713,7 @@ func TestCIDraftsThePullRequestBeforePollingChecks(t *testing.T) {
 	fakeGH := newFakeRepoGH()
 	fakeGH.addIssue(gh.Issue{Number: 51, Title: "Poll CI after the PR exists", Labels: []gh.Label{{Name: "agent-task"}}})
 	ws := newFakeWorkspace(t.TempDir())
-	ws.setupHook = func(issueNumber int, wtDir string) {
-		_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
-		_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["go test ./..."]}`), 0o644)
-	}
+	setInRepoConfig(ws, `{"verify_commands":["go test ./..."]}`)
 	w := &Worker{
 		Config:    cfg,
 		GH:        fakeGH,
@@ -736,10 +755,7 @@ func TestNoCheckRunsDoesNotBlockLanding(t *testing.T) {
 	fakeGH.checkRuns = []gh.CheckRun{}
 	fakeGH.addIssue(gh.Issue{Number: 52, Title: "No workflows on this branch", Labels: []gh.Label{{Name: "agent-task"}}})
 	ws := newFakeWorkspace(t.TempDir())
-	ws.setupHook = func(issueNumber int, wtDir string) {
-		_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
-		_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["go test ./..."]}`), 0o644)
-	}
+	setInRepoConfig(ws, `{"verify_commands":["go test ./..."]}`)
 	w := &Worker{
 		Config:    cfg,
 		GH:        fakeGH,
@@ -782,10 +798,7 @@ func TestGeneralIssueEndToEnd(t *testing.T) {
 
 	ws := newFakeWorkspace(t.TempDir())
 	ws.diffStatVal = " config.go | 5 +++--\n 1 file changed"
-	ws.setupHook = func(issueNumber int, wtDir string) {
-		_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
-		_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["go test ./..."]}`), 0o644)
-	}
+	setInRepoConfig(ws, `{"verify_commands":["go test ./..."]}`)
 
 	ag := &fakeAgent{sessionID: "sess-42"}
 	var verifyCalls []string
@@ -934,10 +947,7 @@ func TestVerifyGateSelfHealAndFailure(t *testing.T) {
 		fakeGH := newFakeRepoGH()
 		fakeGH.addIssue(gh.Issue{Number: 10, Title: "Broken test", Labels: []gh.Label{{Name: "agent-task"}}})
 		ws := newFakeWorkspace(t.TempDir())
-		ws.setupHook = func(_ int, wtDir string) {
-			_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
-			_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["go test ./..."]}`), 0o644)
-		}
+		setInRepoConfig(ws, `{"verify_commands":["go test ./..."]}`)
 		ag := &fakeAgent{}
 
 		attempts := 0
@@ -1388,10 +1398,7 @@ func TestConcurrentRunSweepPool(t *testing.T) {
 	}
 
 	ws := newFakeWorkspace(t.TempDir())
-	ws.setupHook = func(_ int, wtDir string) {
-		_ = os.MkdirAll(filepath.Join(wtDir, ".github"), 0o755)
-		_ = os.WriteFile(filepath.Join(wtDir, ".github", "issue-autosync.jsonc"), []byte(`{"verify_commands":["go build ./..."]}`), 0o644)
-	}
+	setInRepoConfig(ws, `{"verify_commands":["go build ./..."]}`)
 	w := &Worker{
 		Config:    cfg,
 		GH:        fakeGH,
@@ -1496,6 +1503,7 @@ func TestLeaseIsReleasedWhenTheTaskFails(t *testing.T) {
 
 	ws := newFakeWorkspace(t.TempDir())
 	ws.setupHook = nil
+	clearInRepoConfig(ws)
 	w := &Worker{
 		Config:    cfg,
 		GH:        fakeGH,

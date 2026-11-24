@@ -97,6 +97,14 @@ Read-only analysis does not need a gate: the `investigate` profile is exempt bec
 
 When `allow_in_repo_config` is `true` (the default), a target repository may include `.github/issue-autosync.jsonc` (or `.issue-autosync.jsonc`) to customize project-specific `read_files`, `setup_commands`, `verify_commands`, `instructions`, `review_instructions`, and additive `forbidden_paths`. Security-sensitive settings (agent selection, credentials, timeouts, author permissions) remain strictly server-controlled. See [configs/in-repo.example.jsonc](configs/in-repo.example.jsonc).
 
+The file is read from `origin/<base_branch>`, never from the worktree. A task that could add `.github/issue-autosync.jsonc` to its own pull request would otherwise be able to set `verify_commands: ["true"]` and land with a gate that only ever passes, so a copy that exists only on the task branch is ignored and logged:
+
+```text
+ignoring .github/issue-autosync.jsonc: in-repo config is read from fork/main, never from the worktree
+```
+
+Land the governance change in its own pull request first; the next task picks it up. A syntax or safety error in that file still fails the task loudly rather than falling back to defaults.
+
 ## Isolation, Verification & Resilience
 
 - **Per-issue `git worktree` isolation & controlled concurrency (`max_concurrency`)**: each claimed issue runs in `<workspace_root>/worktrees/<owner>/<repo>/issue-<number>`. When `max_concurrency > 1`, per-base-repo mutexes serialize shared clone/fetch operations while multiple issue or PR worktrees execute concurrently.

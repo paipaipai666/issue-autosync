@@ -77,6 +77,7 @@ type WorkspaceController interface {
 	ValidateAndCommitIn(ctx context.Context, worktreeDir, message string, controlFiles, forbiddenPaths []string, maxFileSize int64) (bool, error)
 	PushBranchIn(ctx context.Context, worktreeDir, branch string) error
 	EnsureBaseRepo(ctx context.Context, target config.RepoTarget) (string, error)
+	BaseFile(ctx context.Context, target config.RepoTarget, relPath string) ([]byte, bool, error)
 	AcquireLease(ctx context.Context, dir string, issueNumber int, owner string, ttl time.Duration, now time.Time) (workspace.Lease, bool, error)
 	PushBranchFenced(ctx context.Context, dir, branch string, lease workspace.Lease) error
 	ReleaseLease(ctx context.Context, dir string, lease workspace.Lease) error
@@ -525,7 +526,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 	}
 
 	if target.AllowInRepoConfig {
-		inRepo, found, cfgErr := config.LoadInRepoConfig(wtDir)
+		inRepo, found, cfgErr := worker.loadInRepoConfig(ctx, target, wtDir, logger)
 		if cfgErr != nil {
 			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "仓库内配置文件格式或安全校验失败。", cfgErr, logger)
 		}
@@ -961,6 +962,44 @@ func (worker *Worker) claimTarget(ctx context.Context, ghClient RepoGitHub, labe
 		return false, err
 	}
 	return true, nil
+}
+
+// loadInRepoConfig reads the in-repo config from the base branch.
+//
+// It deliberately never reads the worktree: a task that can relax the gate that
+// judges it has no gate. A copy that exists only in the worktree is ignored and
+// logged, so the contributor sees why it did not apply.
+func (worker *Worker) loadInRepoConfig(ctx context.Context, target config.RepoTarget, wtDir string, logger *logging.Logger) (config.InRepoConfig, bool, error) {
+	for _, rel := range config.InRepoConfigCandidates() {
+		data, found, err := worker.Workspace.BaseFile(ctx, target, rel)
+		if err != nil {
+			return config.InRepoConfig{}, true, fmt.Errorf("read %s from %s: %w", rel, target.BaseBranch, err)
+		}
+		if !found {
+			continue
+		}
+		parsed, err := config.ParseInRepoConfig(data)
+		if err != nil {
+			return config.InRepoConfig{}, true, fmt.Errorf("parse %s: %w", rel, err)
+		}
+		return parsed, true, nil
+	}
+	if rel := worktreeInRepoConfig(wtDir); rel != "" && logger != nil {
+		logger.Printf("ignoring %s: in-repo config is read from %s, never from the worktree", rel, target.BaseBranch)
+	}
+	return config.InRepoConfig{}, false, nil
+}
+
+func worktreeInRepoConfig(wtDir string) string {
+	if strings.TrimSpace(wtDir) == "" {
+		return ""
+	}
+	for _, rel := range config.InRepoConfigCandidates() {
+		if _, err := os.Stat(filepath.Join(wtDir, rel)); err == nil {
+			return rel
+		}
+	}
+	return ""
 }
 
 func (worker *Worker) handleDecisionIfPresent(ctx context.Context, target config.RepoTarget, ghClient RepoGitHub, issue gh.Issue, profileName string, progress *progressTracker, decisionPath string, logger *logging.Logger) (bool, error) {
