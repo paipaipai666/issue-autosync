@@ -55,8 +55,13 @@ func verifyJar(t *testing.T, path string) {
 
 func runTLC(t *testing.T, jar, config string) (string, int) {
 	t.Helper()
+	return runTLCModule(t, jar, config, moduleFile)
+}
+
+func runTLCModule(t *testing.T, jar, config, module string) (string, int) {
+	t.Helper()
 	metaDir := t.TempDir()
-	cmd := exec.Command("java", "-cp", jar, "tlc2.TLC", "-config", config, "-metadir", metaDir, "-cleanup", moduleFile)
+	cmd := exec.Command("java", "-cp", jar, "tlc2.TLC", "-config", config, "-metadir", metaDir, "-cleanup", module)
 	cmd.Dir = filepath.Join(repoRoot(t), "model")
 	output, err := cmd.CombinedOutput()
 	if err == nil {
@@ -122,5 +127,37 @@ func TestModelLeaseKeepsTwoHostsSafe(t *testing.T) {
 	}
 	if !strings.Contains(output, "states generated") {
 		t.Fatalf("TLC produced no state count, so the run proves nothing:\n%s", output)
+	}
+}
+func TestModelRequiresAGateBeforeLanding(t *testing.T) {
+	jar := requireTLC(t)
+	output, code := runTLCModule(t, jar, "WorkflowControl.cfg", "WorkflowControl.tla")
+	if code != 0 || strings.Contains(output, "Error:") {
+		t.Fatalf("workflow control model failed with exit %d:\n%s", code, output)
+	}
+	if !strings.Contains(output, "states generated") {
+		t.Fatalf("TLC produced no state count, so the run proves nothing:\n%s", output)
+	}
+}
+
+func TestModelShowsLandingOnAStaleGate(t *testing.T) {
+	jar := requireTLC(t)
+	output, code := runTLCModule(t, jar, "WorkflowStaleGate.cfg", "WorkflowControl.tla")
+	if code == 0 {
+		t.Fatalf("dropping the fresh-gate check should fail the model:\n%s", output)
+	}
+	if !strings.Contains(output, "Invariant LandedNeedsFreshGate is violated") {
+		t.Fatalf("unexpected counterexample:\n%s", output)
+	}
+}
+
+func TestModelShowsLandingWithoutAGate(t *testing.T) {
+	jar := requireTLC(t)
+	output, code := runTLCModule(t, jar, "WorkflowNoGate.cfg", "WorkflowControl.tla")
+	if code == 0 {
+		t.Fatalf("dropping the gate check should fail the model:\n%s", output)
+	}
+	if !strings.Contains(output, "Invariant LandedNeedsGreenGate is violated") {
+		t.Fatalf("unexpected counterexample:\n%s", output)
 	}
 }

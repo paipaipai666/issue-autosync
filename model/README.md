@@ -105,10 +105,38 @@ finishing unverified.
 - The worktree is not modelled: two workers can both write files, and only the push decides.
 - Rate limits, merge conflicts, and GitHub API failures are outside the model.
 
+## The workflow interpreter (`WorkflowControl.tla`)
+
+`IssueAutomation.tla` models who owns an issue. `WorkflowControl.tla` models the other half: given a
+node list the user wrote, what must be true before the engine lands it.
+
+| Flag | Meaning |
+| --- | --- |
+| `gate` | a gate node has passed since the tree last changed |
+| `treeMoved` | an agent node may have edited the work tree after that pass |
+| `approved` | an approval node was answered |
+| `landed` | the workflow reached `outcome: draft_pr` |
+
+`Land` is the only success transition and it is guarded by `CheckGate => gate` and
+`CheckFresh => ~treeMoved`. The two invariants are unconditional, so a config that drops a guard
+cannot make them vacuously true:
+
+| Config | Expected result |
+| --- | --- |
+| `WorkflowControl.cfg` (`CheckGate`, `CheckFresh` both true) | no error, 329 states generated |
+| `WorkflowStaleGate.cfg` (`CheckFresh = FALSE`) | `Invariant LandedNeedsFreshGate is violated` |
+| `WorkflowNoGate.cfg` (`CheckGate = FALSE`) | `Invariant LandedNeedsGreenGate is violated` |
+
+What this buys: a user-authored `loop` cannot reach a PR by editing the tree after the last green
+gate, because landing re-checks the digest — the model fails if that check is removed. What it does
+not prove: the *shape* of the node list (that is `internal/workflow.Validate`, which rejects an
+unstateable workflow before it runs) and the interpreter's mechanics (that is
+`internal/workflow/exec_test.go`).
+
 ## Run it
 
 ```bash
-make model         # both passing configs; expect: No error has been found.
-make model-teeth   # both failing configs; expect the two violations (that is a pass)
-go test ./internal/model/   # all four checks; skips without java, fails on a bad jar digest
+make model         # three passing configs; expect: No error has been found.
+make model-teeth   # four failing configs; expect those violations (that is a pass)
+go test ./internal/model/   # all checks; skips without java, fails on a bad jar digest
 ```
