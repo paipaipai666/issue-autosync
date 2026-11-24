@@ -12,8 +12,11 @@ fmt:
 vet:
 	go vet ./...
 
+linux: export GOOS = linux
+linux: export GOARCH = amd64
+linux: export CGO_ENABLED = 0
 linux:
-	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o bin/issue-autosync-linux-amd64 ./cmd/issue-autosync
+	go build -trimpath -o bin/issue-autosync-linux-amd64 ./cmd/issue-autosync
 
 JAR_URL := https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
 JAR := $(CURDIR)/.cache/tla2tools.jar
