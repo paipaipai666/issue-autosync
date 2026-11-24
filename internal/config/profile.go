@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/paipaipai666/issue-autosync/internal/workflow"
 )
 
 const (
@@ -33,6 +35,8 @@ type ProfileConfig struct {
 	MaxFileSizeBytes         int64
 	RunReview                *bool
 	RunTaskLog               *bool
+	Outcome                  workflow.Outcome
+	Nodes                    []workflow.Node
 	PollCI                   *bool
 	CloseIssueOnMerge        *bool
 	AllowPRFeedback          *bool

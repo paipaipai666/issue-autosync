@@ -75,6 +75,33 @@
         ".github/workflows/"
       ],
       "max_file_size_bytes": 2097152
+    },
+
+    // A profile may replace the built-in pipeline with its own nodes.
+    // The worker runs exactly this list — no hidden review pass, no hidden task log.
+    "reviewed-go": {
+      "mode": "general",
+      "outcome": "draft_pr",
+      "nodes": [
+        { "id": "draft", "type": "agent", "preset": "initial" },
+        {
+          "id": "repair",
+          "type": "loop",
+          "max": 3,
+          "until": "gate_passed",
+          "on_exhausted": {
+            "then": "pause",
+            "question": "门禁三轮没过，要人工看看吗？"
+          },
+          "nodes": [
+            { "id": "fix", "type": "agent", "preset": "verify_fix", "when": "gate_failed", "session": "previous" },
+            { "id": "gate", "type": "run", "run": ["go vet ./...", "go test ./..."], "evidence": true, "on_failure": "continue" }
+          ]
+        },
+        { "id": "review", "type": "agent", "preset": "review" },
+        { "id": "regate", "type": "run", "run": ["go vet ./...", "go test ./..."], "evidence": true, "when": "tree_changed" },
+        { "id": "confirm", "type": "approval", "question": "确认可以开草稿 PR 吗？" }
+      ]
     }
   },
 

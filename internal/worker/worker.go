@@ -27,6 +27,7 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/sandbox"
 	"github.com/paipaipai666/issue-autosync/internal/tasklog"
 	"github.com/paipaipai666/issue-autosync/internal/version"
+	"github.com/paipaipai666/issue-autosync/internal/workflow"
 	"github.com/paipaipai666/issue-autosync/internal/workspace"
 )
 
@@ -589,49 +590,38 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		Agent:              runner.Name(),
 	}
 
-	var taskPrompt string
+	runtimeNode := &nodeRunner{
+		worker: worker, runner: runner, target: target, ghClient: ghClient, issue: issue,
+		profileName: profileName, profile: profile, opts: promptOpts, wtDir: wtDir,
+		agentEnv: agentEnv, decisionPath: decisionPath, implTimeout: implTimeout,
+		reviewTimeout: reviewTimeout, taskLogTimeout: taskLogTimeout, progress: progress,
+		logger: logger, meta: &meta, answer: answer,
+		taskReport: func() (tasklog.Report, error) {
+			return tasklog.Aggregate(filepath.Join(worker.Config.LogDir, "task-logs"), 20)
+		},
+	}
+	nodes := profile.Nodes
+	if len(nodes) == 0 {
+		nodes = builtinNodes(profile)
+	}
+	executor := workflow.NewExecutor(nodes, runtimeNode)
 	if resume {
-		taskPrompt = prompt.BuildContinue(promptOpts)
-	} else {
-		taskPrompt = prompt.BuildInitial(promptOpts)
+		executor.ResumeSession = meta.Session
 	}
-	session := ""
-	if resume {
-		session = meta.Session
+	execResult, execErr := executor.Run(ctx)
+	if execErr != nil {
+		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "自动化流程执行失败。", execErr, logger)
 	}
-
-	progress.Advance(ctx, "执行自动化任务")
-	logger.Printf("running %s for %s issue #%d (mode=%s)", runner.Name(), target.Repo, issue.Number, profile.Mode)
-	result, agentErr := runner.Run(ctx, taskPrompt, session, execx.Options{
-		Dir:     wtDir,
-		Env:     agentEnv,
-		Timeout: implTimeout,
-		Stream:  logger.Writer(),
-	})
-	logAgentTails("agent", result, logger)
-	if agentErr != nil {
-		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "Agent 执行失败。", agentErr, logger)
-	}
-	if detected := runner.SessionID(result.Stdout); detected != "" && detected != meta.Session {
-		meta.Session = detected
-		body := metadata.UpsertIssueMetadata(issue.Body, meta)
-		if err := ghClient.EditIssueBody(ctx, issue.Number, body); err != nil {
-			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "保存会话失败。", err, logger)
-		}
-		issue.Body = body
-		logger.Printf("saved session %s", detected)
-	}
-
-	if paused, pauseErr := worker.handleDecisionIfPresent(ctx, target, ghClient, issue, profileName, progress, decisionPath, logger); pauseErr != nil {
-		return pauseErr
-	} else if paused {
+	if execResult.Paused {
 		return nil
 	}
-	if result.ExitCode != 0 {
-		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "Agent 没有成功完成。", fmt.Errorf("exit code %d", result.ExitCode), logger)
+	evidence := make([]prompt.VerificationRecord, 0, len(execResult.Evidence))
+	for _, item := range execResult.Evidence {
+		evidence = append(evidence, prompt.VerificationRecord{Command: item.Command, ExitCode: item.ExitCode, Output: item.Output})
 	}
+	promptOpts.Verification = evidence
 
-	if profile.Mode == config.ProfileModeInvestigate {
+	if profileOutcome(profile) == workflow.OutcomeReport {
 		progress.Advance(ctx, "发布排查结论")
 		reportBytes, readErr := os.ReadFile(reportPath)
 		if readErr != nil || strings.TrimSpace(string(reportBytes)) == "" {
@@ -663,109 +653,22 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
 	}
 
-	var evidence []prompt.VerificationRecord
-	if len(profile.VerifyCommands) > 0 {
-		progress.Advance(ctx, "确定性验证门禁")
-		records, gateErr := worker.runVerifyGate(ctx, wtDir, profile.VerifyCommands, agentEnv, reviewTimeout, logger)
-		evidence = records
-		for attempt := 0; gateErr != nil; attempt++ {
-			if attempt >= worker.Config.VerifyMaxRetries {
-				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "本地验证门禁未通过。", gateErr, logger)
-			}
-			logger.Printf("verification failed for %s issue #%d (attempt %d/%d), invoking self-heal fix", target.Repo, issue.Number, attempt+1, worker.Config.VerifyMaxRetries)
-			promptOpts.VerifyFailure = execx.Tail(gateErr.Error(), 120)
-			fixPrompt := prompt.BuildVerifyFix(promptOpts)
-			fixResult, fixErr := runner.Run(ctx, fixPrompt, "", execx.Options{
-				Dir:     wtDir,
-				Env:     agentEnv,
-				Timeout: reviewTimeout,
-				Stream:  logger.Writer(),
-			})
-			logAgentTails("verify-fix", fixResult, logger)
-			if fixErr != nil {
-				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "验证自愈修复执行失败。", fixErr, logger)
-			}
-			if paused, pauseErr := worker.handleDecisionIfPresent(ctx, target, ghClient, issue, profileName, progress, decisionPath, logger); pauseErr != nil {
-				return pauseErr
-			} else if paused {
-				return nil
-			}
-			if fixResult.ExitCode != 0 {
-				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "验证自愈修复没有成功完成。", fmt.Errorf("exit code %d", fixResult.ExitCode), logger)
-			}
-			if diffOK, diffOutput := worker.Workspace.DiffCheckIn(ctx, wtDir); !diffOK {
-				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "修复后工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
-			}
-			records, gateErr = worker.runVerifyGate(ctx, wtDir, profile.VerifyCommands, agentEnv, reviewTimeout, logger)
-			evidence = records
-		}
-	}
-
-	if profile.ShouldRunReview() {
-		progress.Advance(ctx, "独立代码审查")
-		taskReport, reportErr := tasklog.Aggregate(filepath.Join(worker.Config.LogDir, "task-logs"), 20)
-		if reportErr != nil {
-			logger.Printf("warning: aggregate task logs for review: %v", reportErr)
-		} else {
-			promptOpts.TaskLogReport = taskReport.Summary()
-			promptOpts.TaskLogRepeated = taskReport.MaxRepeats()
-		}
-		promptOpts.Verification = evidence
-		digestBefore := worker.treeDigest(wtDir)
-		reviewPrompt := prompt.BuildReview(promptOpts)
-		logger.Printf("running review for %s issue #%d", target.Repo, issue.Number)
-		reviewResult, reviewErr := runner.Run(ctx, reviewPrompt, "", execx.Options{
-			Dir:     wtDir,
-			Env:     agentEnv,
-			Timeout: reviewTimeout,
-			Stream:  logger.Writer(),
-		})
-		logAgentTails("review", reviewResult, logger)
-		if reviewErr != nil {
-			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "代码审查执行失败。", reviewErr, logger)
-		}
-		if paused, pauseErr := worker.handleDecisionIfPresent(ctx, target, ghClient, issue, profileName, progress, decisionPath, logger); pauseErr != nil {
-			return pauseErr
-		} else if paused {
-			return nil
-		}
-		if reviewResult.ExitCode != 0 {
-			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "代码审查没有成功完成。", fmt.Errorf("exit code %d", reviewResult.ExitCode), logger)
-		}
-		if diffOK, diffOutput := worker.Workspace.DiffCheckIn(ctx, wtDir); !diffOK {
-			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "代码审查后工作区存在空白字符或冲突标记问题。", errors.New(diffOutput), logger)
-		}
-		if len(profile.VerifyCommands) > 0 && worker.treeDigest(wtDir) != digestBefore {
-			progress.Advance(ctx, "审查后复验")
-			records, gateErr := worker.runVerifyGate(ctx, wtDir, profile.VerifyCommands, agentEnv, reviewTimeout, logger)
-			evidence = records
-			if gateErr != nil {
-				return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "审查修改后验证门禁未通过。", gateErr, logger)
-			}
-		}
-	}
-
-	if profile.ShouldRunTaskLog() {
-		logPrompt := prompt.BuildTaskLog(promptOpts)
-		logResult, logErr := runner.Run(ctx, logPrompt, meta.Session, execx.Options{
-			Dir:     wtDir,
-			Env:     agentEnv,
-			Timeout: taskLogTimeout,
-			Stream:  logger.Writer(),
-		})
-		if logErr != nil {
-			logger.Printf("task log skipped for %s issue #%d: %v", target.Repo, issue.Number, logErr)
-		} else {
-			if logResult.Stdout != "" {
-				logger.Printf("task log stdout tail:\n%s", execx.Tail(logResult.Stdout, 40))
-			}
-			if logResult.ExitCode != 0 {
-				logger.Printf("task log agent exited with code %d", logResult.ExitCode)
-			}
-		}
-		if err := worker.saveTaskLogFromDir(wtDir, target.Repo, issue.Number, logger); err != nil {
-			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "保存任务日志失败。", err, logger)
-		}
+	if profileOutcome(profile) == workflow.OutcomeNone {
+		worker.comment(ctx, ghClient, issue.Number, "自动流程已完成，按 workflow 的 `outcome: none` 不创建 PR。", logger)
+		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Done}, []string{target.Labels.Running}, logger)
+		progress.Finish(ctx, "done", "流程完成，未创建 PR")
+		_ = worker.Workspace.CleanupWorktree(ctx, target, issue.Number)
+		worker.emitNotification(ctx, notify.Event{
+			Type:        notify.EventDone,
+			Repo:        target.Repo,
+			IssueNumber: issue.Number,
+			IssueTitle:  issue.Title,
+			IssueURL:    issue.URL,
+			Profile:     profileName,
+			Message:     "Workflow finished without a pull request.",
+			Timestamp:   worker.now().UTC(),
+		}, logger)
+		return nil
 	}
 
 	progress.Advance(ctx, "提交并创建草稿 PR")

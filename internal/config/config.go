@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/paipaipai666/issue-autosync/internal/workflow"
 )
 
 const (
@@ -493,26 +495,28 @@ type rawNotifyConfig struct {
 }
 
 type rawProfileConfig struct {
-	Mode                     string   `json:"mode"`
-	BranchPrefix             string   `json:"branch_prefix"`
-	UpstreamSubmodule        string   `json:"upstream_submodule"`
-	RequireAuthorAssociation []string `json:"require_author_association"`
-	AllowedAuthors           []string `json:"allowed_authors"`
-	ReadFiles                []string `json:"read_files"`
-	Instructions             []string `json:"instructions"`
-	ReviewInstructions       []string `json:"review_instructions"`
-	SetupCommands            []string `json:"setup_commands"`
-	VerifyCommands           []string `json:"verify_commands"`
-	ForbiddenPaths           []string `json:"forbidden_paths"`
-	MaxFileSizeBytes         int64    `json:"max_file_size_bytes"`
-	RunReview                *bool    `json:"run_review"`
-	RunTaskLog               *bool    `json:"run_task_log"`
-	PollCI                   *bool    `json:"poll_ci"`
-	CloseIssueOnMerge        *bool    `json:"close_issue_on_merge"`
-	AllowPRFeedback          *bool    `json:"allow_pr_feedback"`
-	Agent                    string   `json:"agent"`
-	ImplTimeout              string   `json:"impl_timeout"`
-	ReviewTimeout            string   `json:"review_timeout"`
+	Mode                     string          `json:"mode"`
+	BranchPrefix             string          `json:"branch_prefix"`
+	UpstreamSubmodule        string          `json:"upstream_submodule"`
+	RequireAuthorAssociation []string        `json:"require_author_association"`
+	AllowedAuthors           []string        `json:"allowed_authors"`
+	ReadFiles                []string        `json:"read_files"`
+	Instructions             []string        `json:"instructions"`
+	ReviewInstructions       []string        `json:"review_instructions"`
+	SetupCommands            []string        `json:"setup_commands"`
+	VerifyCommands           []string        `json:"verify_commands"`
+	ForbiddenPaths           []string        `json:"forbidden_paths"`
+	MaxFileSizeBytes         int64           `json:"max_file_size_bytes"`
+	RunReview                *bool           `json:"run_review"`
+	RunTaskLog               *bool           `json:"run_task_log"`
+	PollCI                   *bool           `json:"poll_ci"`
+	Outcome                  string          `json:"outcome"`
+	Nodes                    json.RawMessage `json:"nodes"`
+	CloseIssueOnMerge        *bool           `json:"close_issue_on_merge"`
+	AllowPRFeedback          *bool           `json:"allow_pr_feedback"`
+	Agent                    string          `json:"agent"`
+	ImplTimeout              string          `json:"impl_timeout"`
+	ReviewTimeout            string          `json:"review_timeout"`
 }
 
 type rawLabels struct {
@@ -657,7 +661,7 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 
-	profiles, err := buildProfiles(raw.Profiles)
+	profiles, err := buildProfiles(raw.Profiles, strings.TrimSpace(raw.Agent))
 	if err != nil {
 		return Config{}, err
 	}
@@ -738,7 +742,7 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 	return cfg, nil
 }
 
-func buildProfiles(rawProfiles map[string]rawProfileConfig) (map[string]ProfileConfig, error) {
+func buildProfiles(rawProfiles map[string]rawProfileConfig, agent string) (map[string]ProfileConfig, error) {
 	profiles := BuiltinProfiles()
 	for name, raw := range rawProfiles {
 		key := strings.TrimSpace(name)
@@ -749,7 +753,7 @@ func buildProfiles(rawProfiles map[string]rawProfileConfig) (map[string]ProfileC
 		if !exists {
 			base = ProfileConfig{Mode: ProfileModeGeneral}
 		}
-		merged, err := overlayRawProfile(key, base, raw)
+		merged, err := overlayRawProfile(key, base, raw, agent)
 		if err != nil {
 			return nil, err
 		}
@@ -758,7 +762,7 @@ func buildProfiles(rawProfiles map[string]rawProfileConfig) (map[string]ProfileC
 	return profiles, nil
 }
 
-func overlayRawProfile(name string, base ProfileConfig, raw rawProfileConfig) (ProfileConfig, error) {
+func overlayRawProfile(name string, base ProfileConfig, raw rawProfileConfig, agent string) (ProfileConfig, error) {
 	out := cloneProfile(base)
 	if strings.TrimSpace(raw.Mode) != "" {
 		out.Mode = strings.TrimSpace(raw.Mode)
@@ -804,6 +808,26 @@ func overlayRawProfile(name string, base ProfileConfig, raw rawProfileConfig) (P
 	}
 	if raw.PollCI != nil {
 		out.PollCI = boolPtr(*raw.PollCI)
+	}
+	if len(raw.Nodes) > 0 {
+		nodes, decodeErr := workflow.Decode(raw.Nodes)
+		if decodeErr != nil {
+			return ProfileConfig{}, fmt.Errorf("profile %q: %w", name, decodeErr)
+		}
+		outcome := workflow.Outcome(strings.TrimSpace(raw.Outcome))
+		if outcome == "" {
+			outcome = workflow.OutcomeDraftPR
+		}
+		if len(out.Instructions) > 0 || len(out.ReviewInstructions) > 0 {
+			return ProfileConfig{}, fmt.Errorf("profile %q: nodes cannot be combined with instructions or review_instructions", name)
+		}
+		if validateErr := workflow.Validate(nodes, outcome, agent); validateErr != nil {
+			return ProfileConfig{}, fmt.Errorf("profile %q: %w", name, validateErr)
+		}
+		out.Nodes = nodes
+		out.Outcome = outcome
+	} else if strings.TrimSpace(raw.Outcome) != "" {
+		return ProfileConfig{}, fmt.Errorf("profile %q: outcome requires nodes", name)
 	}
 	if raw.CloseIssueOnMerge != nil {
 		out.CloseIssueOnMerge = boolPtr(*raw.CloseIssueOnMerge)

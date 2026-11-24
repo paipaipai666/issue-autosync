@@ -33,6 +33,45 @@ When spawning any coding agent, the worker strips host GitHub/SSH credentials (`
 
 See [configs/issue-autosync.example.jsonc](configs/issue-autosync.example.jsonc) for a full multi-repo server configuration.
 
+### Define the workflow yourself
+
+The three built-in modes are only the default. A profile may declare its own `nodes` list, and the worker runs exactly that list — it does not inject a review pass, a self-heal round, or a task log you did not ask for:
+
+```jsonc
+{
+  "profiles": {
+    "my-flow": {
+      "outcome": "draft_pr",
+      "nodes": [
+        { "id": "draft", "type": "agent", "preset": "initial" },
+        { "id": "fix", "type": "loop", "max": 3, "until": "gate_passed",
+          "on_exhausted": { "then": "pause", "question": "门禁三轮没过，要人工看看吗？" },
+          "nodes": [
+            { "id": "repair", "type": "agent", "preset": "verify_fix", "when": "gate_failed", "session": "previous" },
+            { "id": "gate", "type": "run", "run": ["pnpm test"], "evidence": true, "on_failure": "continue" }
+          ] },
+        { "id": "confirm", "type": "approval", "question": "确认可以开 PR 吗？" }
+      ]
+    }
+  }
+}
+```
+
+Four node types, and nothing else:
+
+| `type` | What the engine guarantees | Required | Optional |
+| --- | --- | --- | --- |
+| `agent` | Own session (unless `session` says otherwise), decision-file handling, exit code, a tree digest before and after, and whether the session actually resumed | — | `prompt`, `preset` (`initial`/`review`/`verify_fix`/`task_log`), `session` (`new`/`resume`/`previous`/earlier node id) |
+| `run` | Runs `run` in order, records every exit code and output tail, aborts on the first non-zero | `run` | `evidence` (non-zero counts as a gate failure), `on_failure` (`stop`/`continue`) |
+| `approval` | Posts `question`, moves the issue to `needs-human`, and stops before landing | `question` | `on_timeout: { after: "72h", then: "fail" }` |
+| `loop` | Bounded by `max`, evaluates `until` after each pass, and applies a required `on_exhausted` disposition | `max`, `until`, `on_exhausted`, `nodes` | — |
+
+Guards on any node: `when: always` (default) / `tree_changed` / `gate_failed` / `last_failed` / `attempt_gt_1`. When a loop runs out: `on_exhausted.then` must be `proceed`, `pause`, `retry`, or `fail`, and `pause`/`retry` also require a `question`. `retry` only ever follows a maintainer reply — the engine never resets a budget by itself. `on_exhausted.run` may roll the work tree back, but a command starting with `git push` or `gh pr` is rejected: undoing remote state is not "cleanup".
+
+`outcome` decides how a finished workflow lands: `draft_pr` (commit, push, draft PR), `report` (post `.dsh-report.md`, no commit), or `none` (leave the work tree alone). It defaults to `draft_pr`.
+
+The engine still enforces the parts that must not be configurable: a `draft_pr` workflow needs at least one `evidence: true` run, an `approval` must sit before landing, landing re-checks the tree digest and reruns the gate if the tree moved after the last green run, and an empty diff is never turned into a PR. A profile that declares both `nodes` and `instructions` is rejected at load time rather than guessing which one wins.
+
 ### Upgrade note: a profile without a gate now fails instead of finishing unverified
 
 Until `0.5.1`, a non-investigate profile with an empty `verify_commands` ran the agent, opened a draft PR, and moved the issue to `done` with no verification at all — the PR body only said "gate passed (0 checks)". From `0.5.1` the worker refuses that task before the agent starts:

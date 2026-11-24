@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.3
+
+### Added
+
+- Profiles may declare their own `nodes` list, so the engineering process is configuration instead of a fixed six-stage pipeline. Four node types: `agent`, `run`, `approval`, `loop`; guards `when`; `on_failure`; and a required `on_exhausted` disposition (`proceed`/`pause`/`retry`/`fail`) for loops.
+- `outcome` decides how a workflow lands: `draft_pr`, `report`, or `none`. `investigate` is now `outcome: report` expressed with nodes.
+- `internal/workflow` validates a workflow before it runs: at least one `evidence: true` run for `draft_pr`, `approval` before landing, `session` references only point backwards at agent nodes, `retry` requires a maintainer reply, rollback commands may not touch the remote, static budget and nesting limits, and a `pi` agent rejects any stateful session.
+- Per-node sessions are stored in the issue body as `nodes`; `pending` records where a paused workflow stopped. The legacy `session` field still works.
+- `loop` exhaustion can run rollback commands, then pause, retry, proceed, or fail — a loop that hits its cap never exits silently.
+
+### Changed
+
+- The built-in profiles are now compiled to the same node language, so `general`, `pstack-sync`, and `investigate` run through the interpreter instead of hard-coded stages. A profile that declares both `nodes` and `instructions` is rejected rather than resolved by precedence.
 ## 0.5.2
 
 ### Added
