@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.5
+
+### Fixed
+
+- A fenced push advanced the lease ref, so the sha the worker held went stale and releasing the claim was rejected with stale info; the claim then stayed in place until its TTL expired. The fence now pushes the sha it already holds, which is up to date while the lease is ours and a non-fast-forward once it is not.
+
 ## 0.5.4
 
 ### Fixed
