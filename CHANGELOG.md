@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.9
+
+### Added
+
+- `AUTOSYNC_GATES` selects `enforce` (default), `observe`, or `off` for the engine gates added in 0.5.7 and 0.5.8. In `observe` a gate posts what it would have blocked and lets the task continue, so a new gate can be watched before it starts blocking; an unknown value is rejected at load time instead of silently disabling the gate.
+
 ## 0.5.8
 
 ### Added

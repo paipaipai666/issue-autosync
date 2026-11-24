@@ -142,6 +142,18 @@ The refusal is deliberate rather than a pause: a profile that cannot stop for a 
 
 Every draft PR states its tier as `- Risk: <patch|minor|major>`, so a reviewer can see at a glance whether the change is expected to be routine.
 
+### Gate modes
+
+The engine gates added for breaking-change safety — the major-risk refusal and the report-only reviewer digest — run in one of three modes, set with `AUTOSYNC_GATES`:
+
+| mode | behaviour |
+| --- | --- |
+| `enforce` (default) | Block. A `major` task without an approval node is refused before the agent starts; a reviewer that edits the tree fails the task. |
+| `observe` | Record. The gate posts a comment naming what it would have blocked — and the line it would have used — then lets the task continue. |
+| `off` | Skip. The gate neither blocks nor records. |
+
+`observe` exists because a gate that blocks on its first day teaches people to add its exemption first and read it never. Run a new gate in `observe` for a week, read what it would have stopped, then switch to `enforce`. An unknown value is a configuration error at load time rather than a silent downgrade, so a typo cannot quietly disable a gate.
+
 ### In-repo overrides
 
 When `allow_in_repo_config` is `true` (the default), a target repository may include `.github/issue-autosync.jsonc` (or `.issue-autosync.jsonc`) to customize project-specific `read_files`, `setup_commands`, `verify_commands`, `instructions`, `review_instructions`, and additive `forbidden_paths`. Security-sensitive settings (agent selection, credentials, timeouts, author permissions) remain strictly server-controlled. See [configs/in-repo.example.jsonc](configs/in-repo.example.jsonc).

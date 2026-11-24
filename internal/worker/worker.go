@@ -470,9 +470,18 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 	risk := taskRisk(issue, meta)
 	logger.Printf("%s issue #%d risk: %s", target.Repo, issue.Number, risk)
 	if risk == version.LevelMajor && !workflow.HasApproval(profile.Nodes) {
-		return worker.failTarget(ctx, target, ghClient, issue, pendingLabel, profileName, nil,
-			"重大变更需要人工审批，已在启动前停止。",
-			fmt.Errorf("risk: major needs a workflow with an approval node; profile %q has none", profileName), logger)
+		gateMode := worker.Config.EffectiveGateMode()
+		if gateMode.Blocks() {
+			return worker.failTarget(ctx, target, ghClient, issue, pendingLabel, profileName, nil,
+				"重大变更需要人工审批，已在启动前停止。",
+				fmt.Errorf("risk: major needs a workflow with an approval node; profile %q has none", profileName), logger)
+		}
+		if gateMode.Observes() {
+			logger.Printf("gate observe: %s issue #%d is risk: major but profile %q has no approval node", target.Repo, issue.Number, profileName)
+			worker.comment(ctx, ghClient, issue.Number, fmt.Sprintf(
+				"Gate observe: this task is `risk: major` but profile `%s` declares no approval node; with `AUTOSYNC_GATES=enforce` it would have been refused before the agent started.",
+				profileName), logger)
+		}
 	}
 
 	leaseDir, err := worker.Workspace.EnsureBaseRepo(ctx, target)

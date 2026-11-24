@@ -128,7 +128,7 @@ func (runtime *nodeRunner) Agent(ctx context.Context, node workflow.Node, sessio
 	if runErr != nil {
 		return workflow.NodeOutcome{}, runErr
 	}
-	if err := runtime.recordFocus(node, before, result.Stdout); err != nil {
+	if err := runtime.recordFocus(ctx, node, before, result.Stdout); err != nil {
 		return workflow.NodeOutcome{}, err
 	}
 	detected := runtime.runner.SessionID(result.Stdout)
@@ -199,13 +199,22 @@ func (runtime *nodeRunner) Ask(ctx context.Context, node workflow.Node) (bool, e
 	return true, nil
 }
 
-func (runtime *nodeRunner) recordFocus(node workflow.Node, before, stdout string) error {
+func (runtime *nodeRunner) recordFocus(ctx context.Context, node workflow.Node, before, stdout string) error {
 	if node.Focus == "" {
 		return nil
 	}
 	after := runtime.Digest()
 	if after != before {
-		return fmt.Errorf("narrow review node %q changed the working tree; reviewers report findings instead of editing", node.ID)
+		gateMode := runtime.worker.Config.EffectiveGateMode()
+		if gateMode.Blocks() {
+			return fmt.Errorf("narrow review node %q changed the working tree; reviewers report findings instead of editing", node.ID)
+		}
+		if gateMode.Observes() {
+			runtime.logger.Printf("gate observe: narrow review node %q changed the working tree", node.ID)
+			runtime.worker.comment(ctx, runtime.ghClient, runtime.issue.Number, fmt.Sprintf(
+				"Gate observe: narrow review node `%s` changed the working tree; with `AUTOSYNC_GATES=enforce` this task would have failed instead of landing.",
+				node.ID), runtime.logger)
+		}
 	}
 	findings, found := prompt.ParseFindings(stdout)
 	if !found {

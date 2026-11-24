@@ -11,6 +11,7 @@ import (
 
 	"github.com/paipaipai666/issue-autosync/internal/config"
 	"github.com/paipaipai666/issue-autosync/internal/execx"
+	"github.com/paipaipai666/issue-autosync/internal/gates"
 	"github.com/paipaipai666/issue-autosync/internal/gh"
 )
 
@@ -82,6 +83,47 @@ func TestNarrowReviewerThatEditsTheTreeFailsTheTask(t *testing.T) {
 	}
 	if !strings.Contains(failure, "reviewers report findings instead of editing") {
 		t.Fatalf("the failure comment must explain the narrow reviewer rule, got %q", failure)
+	}
+}
+
+func TestNarrowReviewerEditsAreRecordedWhenObserving(t *testing.T) {
+	cfg, fakeGH, ws := narrowReviewConfig(t)
+	cfg.GateMode = gates.ModeObserve
+	ws.setupHook = func(_ int, dir string) { initGitWorktree(t, dir) }
+	ag := &fakeAgent{handler: func(_ int, call agentCall) (execx.Result, error) {
+		if strings.Contains(call.Prompt, "Narrow focus: dependency and runtime drift") {
+			if err := os.WriteFile(filepath.Join(call.Options.Dir, "added.go"), []byte("package main\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return execx.Result{}, nil
+	}}
+	w := &Worker{
+		Config:    cfg,
+		GH:        fakeGH,
+		Workspace: ws,
+		Agent:     ag,
+		VerifyRunner: func(_ context.Context, _ string, _ execx.Options) (execx.Result, error) {
+			return execx.Result{}, nil
+		},
+		Now: func() time.Time { return time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC) },
+	}
+
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if gh.HasLabel(fakeGH.issues[91], "auto-sync-failed") {
+		t.Fatalf("observe must not fail the task, labels = %+v", fakeGH.issues[91].Labels)
+	}
+	if len(fakeGH.prs) != 1 {
+		t.Fatalf("observe must let the task land, got %+v", fakeGH.prs)
+	}
+	var text string
+	for _, comment := range fakeGH.comments[91] {
+		text += comment.Body
+	}
+	if !strings.Contains(text, "would have failed") {
+		t.Fatalf("observe must record the hit, got %q", text)
 	}
 }
 

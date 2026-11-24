@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/paipaipai666/issue-autosync/internal/gates"
 	"github.com/paipaipai666/issue-autosync/internal/workflow"
 )
 
@@ -152,7 +153,23 @@ type Config struct {
 	Server              ServerConfig
 	Notify              NotifyConfig
 	Sandbox             SandboxConfig
+	GateMode            gates.Mode
 	DryRun              bool
+}
+
+func gateModeFrom(getenv func(string) string) (gates.Mode, error) {
+	if getenv == nil {
+		return gates.ModeEnforce, nil
+	}
+	return gates.Parse(getenv("AUTOSYNC_GATES"))
+}
+
+// EffectiveGateMode is the mode new engine gates run in; an unset mode enforces.
+func (c Config) EffectiveGateMode() gates.Mode {
+	if c.GateMode == "" {
+		return gates.ModeEnforce
+	}
+	return c.GateMode
 }
 
 // defaultWorkerID names this process in a lease so an operator reading the ref
@@ -330,6 +347,10 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	gateMode, err := gateModeFrom(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 
 	return Config{
 		Repo:                repo,
@@ -371,6 +392,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		Server:              serverCfg,
 		Notify:              notifyCfg,
 		Sandbox:             sandboxCfg,
+		GateMode:            gateMode,
 		DryRun:              getenv("AUTOSYNC_DRY_RUN") == "1",
 	}, nil
 }
@@ -672,6 +694,10 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	gateMode, err := gateModeFrom(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 
 	profiles, err := buildProfiles(raw.Profiles, strings.TrimSpace(raw.Agent))
 	if err != nil {
@@ -750,6 +776,7 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 		Server:              serverCfg,
 		Notify:              notifyCfg,
 		Sandbox:             sandboxCfg,
+		GateMode:            gateMode,
 		DryRun:              dryRun,
 	}
 	return cfg, nil

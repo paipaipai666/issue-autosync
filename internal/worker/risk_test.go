@@ -8,6 +8,7 @@ import (
 
 	"github.com/paipaipai666/issue-autosync/internal/config"
 	"github.com/paipaipai666/issue-autosync/internal/execx"
+	"github.com/paipaipai666/issue-autosync/internal/gates"
 	"github.com/paipaipai666/issue-autosync/internal/gh"
 	"github.com/paipaipai666/issue-autosync/internal/metadata"
 	"github.com/paipaipai666/issue-autosync/internal/version"
@@ -54,11 +55,17 @@ func TestTaskRiskIgnoresLabelsThatAreNotARiskLevel(t *testing.T) {
 
 func runRiskyTask(t *testing.T, profile config.ProfileConfig, issue gh.Issue) (*fakeRepoGH, *fakeAgent) {
 	t.Helper()
+	return runRiskyTaskWithMode(t, profile, issue, gates.ModeEnforce)
+}
+
+func runRiskyTaskWithMode(t *testing.T, profile config.ProfileConfig, issue gh.Issue, mode gates.Mode) (*fakeRepoGH, *fakeAgent) {
+	t.Helper()
 	cfg, target := testTargetConfig(t)
 	cfg.Profiles["custom"] = profile
 	target.Routes = []config.RouteConfig{{Label: "agent-task", Profile: "custom"}}
 	target.AllowInRepoConfig = false
 	cfg.Repos = []config.RepoTarget{target}
+	cfg.GateMode = mode
 
 	fakeGH := newFakeRepoGH()
 	fakeGH.addIssue(issue)
@@ -139,6 +146,47 @@ func TestMajorRiskStopsAtTheApprovalNode(t *testing.T) {
 	}
 	if text := commentsOf(fakeGH, 93); !strings.Contains(text, "确认可以开 PR 吗？") {
 		t.Fatalf("the approval question must be posted, got %q", text)
+	}
+}
+
+func TestGateObserveRecordsTheRefusalWithoutFailing(t *testing.T) {
+	profile := config.ProfileConfig{
+		Mode:    config.ProfileModeGeneral,
+		Outcome: workflow.OutcomeDraftPR,
+		Nodes: []workflow.Node{
+			{ID: "implement", Type: workflow.NodeAgent, Preset: workflow.PresetInitial},
+			{ID: "gate", Type: workflow.NodeRun, Run: []string{"echo ok"}, Evidence: true},
+		},
+	}
+	fakeGH, ag := runRiskyTaskWithMode(t, profile, gh.Issue{Number: 95, Title: "升级", Body: "go", Labels: labels("agent-task", "risk:major")}, gates.ModeObserve)
+
+	if len(ag.calls) != 1 {
+		t.Fatalf("agent calls = %d, want the task to run in observe mode", len(ag.calls))
+	}
+	if gh.HasLabel(fakeGH.issues[95], "auto-sync-failed") {
+		t.Fatalf("observe must not fail the task, labels = %+v", fakeGH.issues[95].Labels)
+	}
+	if text := commentsOf(fakeGH, 95); !strings.Contains(text, "would have been refused") {
+		t.Fatalf("observe must record what it would have blocked, got %q", text)
+	}
+}
+
+func TestGateOffSkipsTheMajorCheck(t *testing.T) {
+	profile := config.ProfileConfig{
+		Mode:    config.ProfileModeGeneral,
+		Outcome: workflow.OutcomeDraftPR,
+		Nodes: []workflow.Node{
+			{ID: "implement", Type: workflow.NodeAgent, Preset: workflow.PresetInitial},
+			{ID: "gate", Type: workflow.NodeRun, Run: []string{"echo ok"}, Evidence: true},
+		},
+	}
+	fakeGH, ag := runRiskyTaskWithMode(t, profile, gh.Issue{Number: 96, Title: "升级", Body: "go", Labels: labels("agent-task", "risk:major")}, gates.ModeOff)
+
+	if len(ag.calls) != 1 {
+		t.Fatalf("agent calls = %d, want off to leave the task alone", len(ag.calls))
+	}
+	if text := commentsOf(fakeGH, 96); strings.Contains(text, "would have been refused") {
+		t.Fatalf("off must stay quiet, got %q", text)
 	}
 }
 
