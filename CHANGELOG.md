@@ -10,6 +10,7 @@
 - Per-node sessions are stored in the issue body as `nodes`; `pending` records where a paused workflow stopped. The legacy `session` field still works.
 - `loop` exhaustion can run rollback commands, then pause, retry, proceed, or fail — a loop that hits its cap never exits silently.
 - A paused workflow records its stop point in the issue body as `pending`, and the checkpoint is cleared once the run lands.
+- `approval` timeouts are rejected at load time: the field exists in the schema but nothing enforces it yet, and a knob that does nothing is worse than a missing one.
 
 ### Changed
 

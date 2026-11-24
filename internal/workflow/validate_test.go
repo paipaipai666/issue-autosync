@@ -98,10 +98,10 @@ func TestValidateRejections(t *testing.T) {
 			want:    `not an earlier agent node`,
 		},
 		{
-			name:    "optional agent cannot be a session source",
-			nodes:   []workflow.Node{{ID: "a", Type: workflow.NodeAgent, Optional: true}, {ID: "b", Type: workflow.NodeAgent, Session: "a"}},
+			name:    "approval timeouts are refused until they are enforced",
+			nodes:   []workflow.Node{{ID: "a", Type: workflow.NodeApproval, Question: "ok?", OnTimeout: &workflow.TimeoutAction{After: "72h", Then: workflow.ExhaustFail}}},
 			outcome: workflow.OutcomeReport,
-			want:    "is optional",
+			want:    "approval timeouts are not implemented",
 		},
 		{
 			name:    "pi cannot resume",

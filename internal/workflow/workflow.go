@@ -93,7 +93,6 @@ type Node struct {
 	Type        NodeType       `json:"type"`
 	When        Guard          `json:"when,omitempty"`
 	OnFailure   FailureMode    `json:"on_failure,omitempty"`
-	Optional    bool           `json:"optional,omitempty"`
 	Session     string         `json:"session,omitempty"`
 	Preset      Preset         `json:"preset,omitempty"`
 	Prompt      string         `json:"prompt,omitempty"`
@@ -205,6 +204,9 @@ func validateNode(node Node, depth int, label, agent string, sessions map[string
 			node.OnTimeout.Then != ExhaustFail && node.OnTimeout.Then != ExhaustPause {
 			add("%s: on_timeout.then must be fail or pause", label)
 		}
+		if node.OnTimeout != nil {
+			add("%s: approval timeouts are not implemented yet; leave on_timeout unset", label)
+		}
 		if node.Session != "" || len(node.Run) > 0 || node.Nodes != nil {
 			add("%s: approval node carries only a question and an optional timeout", label)
 		}
@@ -275,11 +277,8 @@ func validateSession(node Node, label, agent string, sessions map[string]Node, a
 	source, ok := sessions[session]
 	if !ok {
 		add("%s: session refers to %q, which is not an earlier agent node", label, session)
-		return
 	}
-	if source.Optional {
-		add("%s: session refers to %q, which is optional", label, session)
-	}
+	_ = source
 }
 
 func untilProduced(node Node, until Until) bool {

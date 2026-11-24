@@ -63,7 +63,7 @@ Four node types, and nothing else:
 | --- | --- | --- | --- |
 | `agent` | Own session (unless `session` says otherwise), decision-file handling, exit code, a tree digest before and after, and whether the session actually resumed | — | `prompt`, `preset` (`initial`/`review`/`verify_fix`/`task_log`), `session` (`new`/`resume`/`previous`/earlier node id) |
 | `run` | Runs `run` in order, records every exit code and output tail, aborts on the first non-zero | `run` | `evidence` (non-zero counts as a gate failure), `on_failure` (`stop`/`continue`) |
-| `approval` | Posts `question`, moves the issue to `needs-human`, and stops before landing | `question` | `on_timeout: { after: "72h", then: "fail" }` |
+| `approval` | Posts `question`, moves the issue to `needs-human`, and stops before landing | `question` | — |
 | `loop` | Bounded by `max`, evaluates `until` after each pass, and applies a required `on_exhausted` disposition | `max`, `until`, `on_exhausted`, `nodes` | — |
 
 Guards on any node: `when: always` (default) / `tree_changed` / `gate_failed` / `last_failed` / `attempt_gt_1`. When a loop runs out: `on_exhausted.then` must be `proceed`, `pause`, `retry`, or `fail`, and `pause`/`retry` also require a `question`. `retry` only ever follows a maintainer reply — the engine never resets a budget by itself. `on_exhausted.run` may roll the work tree back, but a command starting with `git push` or `gh pr` is rejected: undoing remote state is not "cleanup".
@@ -72,7 +72,7 @@ Guards on any node: `when: always` (default) / `tree_changed` / `gate_failed` / 
 
 The engine still enforces the parts that must not be configurable: a `draft_pr` workflow needs at least one `evidence: true` run, an `approval` must sit before landing, landing re-checks the tree digest and reruns the gate if the tree moved after the last green run, and an empty diff is never turned into a PR. A profile that declares both `nodes` and `instructions` is rejected at load time rather than guessing which one wins.
 
-A workflow that pauses (`approval`, or `on_exhausted.then: pause`) records where it stopped in the issue body as `pending`, so a maintainer reply can be matched to the node that asked. A resumed run replays the list from the top: agent nodes reuse their recorded session and continue the same conversation, while gate nodes run again because landing needs a digest from this run.
+An `approval` node has no timeout yet: leaving `on_timeout` unset is required, and setting it is rejected at load time rather than silently ignored. A workflow that pauses (`approval`, or `on_exhausted.then: pause`) records where it stopped in the issue body as `pending`, so a maintainer reply can be matched to the node that asked. A resumed run replays the list from the top: agent nodes reuse their recorded session and continue the same conversation, while gate nodes run again because landing needs a digest from this run.
 
 ### Upgrade note: a profile without a gate now fails instead of finishing unverified
 
