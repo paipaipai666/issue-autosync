@@ -61,7 +61,8 @@
     ]
   },
 
-  // Optional custom profiles (built-in "general", "pstack-sync", and "investigate" are always available)
+  // Optional custom profiles (built-in "general", "dsh-upgrade", "pstack-sync",
+  // and "investigate" are always available)
   "profiles": {
     "pstack-sync": {
       "verify_commands": [
@@ -120,6 +121,7 @@
       "allow_in_repo_config": true,
       "routes": [
         { "label": "pstack-update", "profile": "pstack-sync" },
+        { "label": "dsh-upgrade", "profile": "dsh-upgrade" },
         { "label": "agent-task", "profile": "general" },
         { "label": "investigate", "profile": "investigate" }
       ]

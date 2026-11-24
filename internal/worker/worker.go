@@ -467,6 +467,14 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		return nil
 	}
 
+	risk := taskRisk(issue, meta)
+	logger.Printf("%s issue #%d risk: %s", target.Repo, issue.Number, risk)
+	if risk == version.LevelMajor && !workflow.HasApproval(profile.Nodes) {
+		return worker.failTarget(ctx, target, ghClient, issue, pendingLabel, profileName, nil,
+			"重大变更需要人工审批，已在启动前停止。",
+			fmt.Errorf("risk: major needs a workflow with an approval node; profile %q has none", profileName), logger)
+	}
+
 	leaseDir, err := worker.Workspace.EnsureBaseRepo(ctx, target)
 	if err != nil {
 		return fmt.Errorf("preparing the base repository for %s failed: %w", target.Repo, err)
@@ -1340,6 +1348,7 @@ func (worker *Worker) renderIssuePRBody(ctx context.Context, target config.RepoT
 	if strings.TrimSpace(issue.URL) != "" {
 		fmt.Fprintf(&body, "- Issue: %s\n", issue.URL)
 	}
+	fmt.Fprintf(&body, "- Risk: %s\n", taskRisk(issue, meta))
 	if len(evidence) > 0 {
 		body.WriteString("\n" + prompt.RenderVerificationMarkdown(evidence, 25))
 	} else if len(profile.VerifyCommands) > 0 {

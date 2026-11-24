@@ -18,7 +18,7 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/worker"
 )
 
-const version = "0.5.7"
+const version = "0.5.8"
 
 func main() {
 	args := os.Args[1:]

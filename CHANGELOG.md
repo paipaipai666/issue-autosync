@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.8
+
+### Added
+
+- Every task now carries a risk tier -- `patch`, `minor`, or `major` -- taken from a `risk:` label when present, otherwise from the `dsh-task` metadata's `current` → `latest` delta, otherwise `patch`. A `major` task is refused before the agent starts unless its workflow declares an `approval` node; the refusal says which profile has none. The tier is stated in the draft PR body as `- Risk: <tier>`.
+- Built-in `dsh-upgrade` profile: implement, a self-healing `pnpm run vps:check` gate, the three narrow reviewers plus `apply-review`, and an `approval` node before landing.
+
+### Changed
+
+- `version.Delta` names the size of a version change, and `workflow.HasApproval` reports whether a workflow can stop for a human, including an approval nested inside a loop.
+
 ## 0.5.7
 
 ### Changed

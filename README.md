@@ -30,6 +30,7 @@ When spawning any coding agent, the worker strips host GitHub/SSH credentials (`
 - **`general` (built-in)**: handles ordinary bugfix/feature issues with no required `dsh-task` JSON block. Reads the issue title, body, and maintainer comments, runs the agent in an isolated per-issue `git worktree`, runs `verify_commands`, sends the diff to three narrow reviewers that only report, applies their findings, and creates a draft PR referencing `Closes #<number>`.
 - **`pstack-sync` (built-in, `version-sync` mode)**: watches `pstack-update` issues containing `<!-- dsh-task {"current":"...","latest":"...","commit":"..."} -->` metadata, checks out the target commit in `upstream/cursor-plugins`, automatically installs workspace dependencies offline-first when `pnpm-lock.yaml` is present without `node_modules`, includes an upstream commit log summary in the Draft PR body, and executes the port procedure.
 - **`investigate` (built-in, read-only mode)**: analyzes bug reports, questions, or performance regressions in an isolated worktree without creating commits, pushing branches, or opening PRs. The agent writes its findings to `.dsh-report.md`, and the worker posts the formatted analysis back to the GitHub issue.
+- **`dsh-upgrade` (built-in)**: the shape a DSH release bump needs — implement, a self-healing `pnpm run vps:check` gate, the three narrow reviewers, and an `approval` node before the draft PR. Route it from a `dsh-upgrade` label; include the `dsh-task` metadata block in the issue so the risk tier comes from the version delta rather than a guess.
 
 See [configs/issue-autosync.example.jsonc](configs/issue-autosync.example.jsonc) for a full multi-repo server configuration.
 
@@ -122,6 +123,24 @@ The engine enforces the split, not the prompt: a focus node's tree digest must b
 ```
 
 `<findings>none</findings>` is the clean answer. A reply with no block at all is logged as a warning and is not treated as approval. Findings are written to `<log_dir>/findings/<issue>-<node>.md` (`0600`, outside the repository), passed verbatim to `apply-review`, and listed by severity in the draft PR body, so the maintainer can re-run the `proof` instead of trusting the reviewer.
+
+### Risk tiers
+
+Every task carries a tier: `patch`, `minor`, or `major`. An explicit `risk:patch` / `risk:minor` / `risk:major` label wins (the highest one wins when several are present); otherwise the tier comes from the `dsh-task` metadata's `current` → `latest` delta; a task with neither is a `patch`. A prerelease step such as `0.2.2-rc.5` → `0.2.2-rc.6` is a patch, a different minor component is a minor, and a different major component is a major.
+
+The tier decides whether a human stands between the work and the branch. A `major` task is refused **before the agent starts** unless its workflow declares an `approval` node:
+
+```
+risk: major needs a workflow with an approval node; profile "general" has none
+```
+
+The refusal is deliberate rather than a pause: a profile that cannot stop for a human is a configuration mistake, and a task paused for an approval the workflow never declared has nowhere to resume. Route those issues at a profile that has one — `dsh-upgrade` is the built-in example — or add the node yourself:
+
+```jsonc
+{ "id": "confirm", "type": "approval", "question": "确认可以开 PR 吗？" }
+```
+
+Every draft PR states its tier as `- Risk: <patch|minor|major>`, so a reviewer can see at a glance whether the change is expected to be routine.
 
 ### In-repo overrides
 
