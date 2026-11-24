@@ -26,13 +26,15 @@ type PRMetadata struct {
 
 // IssueMetadata represents the hidden JSON state stored inside a GitHub issue body.
 type IssueMetadata struct {
-	Current   string `json:"current,omitempty"`
-	Latest    string `json:"latest,omitempty"`
-	Commit    string `json:"commit,omitempty"`
-	Session   string `json:"session,omitempty"`
-	Profile   string `json:"profile,omitempty"`
-	Branch    string `json:"branch,omitempty"`
-	StartedAt string `json:"startedAt,omitempty"`
+	Current   string            `json:"current,omitempty"`
+	Latest    string            `json:"latest,omitempty"`
+	Commit    string            `json:"commit,omitempty"`
+	Session   string            `json:"session,omitempty"`
+	Nodes     map[string]string `json:"nodes,omitempty"`
+	Pending   string            `json:"pending,omitempty"`
+	Profile   string            `json:"profile,omitempty"`
+	Branch    string            `json:"branch,omitempty"`
+	StartedAt string            `json:"startedAt,omitempty"`
 }
 
 // Option represents a selectable choice in a maintainer decision request.
@@ -115,6 +117,17 @@ func ValidateMetadataFields(meta IssueMetadata) error {
 	if meta.Session != "" {
 		if strings.HasPrefix(meta.Session, "-") || hasControlOrNewline(meta.Session) {
 			return fmt.Errorf("invalid session id %q", meta.Session)
+		}
+	}
+	if meta.Pending != "" && (hasControlOrNewline(meta.Pending) || strings.Contains(meta.Pending, " ")) {
+		return fmt.Errorf("invalid pending checkpoint %q", meta.Pending)
+	}
+	for id, session := range meta.Nodes {
+		if id == "" || hasWhitespaceOrControl(id) {
+			return fmt.Errorf("invalid node id %q", id)
+		}
+		if strings.HasPrefix(session, "-") || hasControlOrNewline(session) || strings.Contains(session, " ") {
+			return fmt.Errorf("invalid session for node %q: %q", id, session)
 		}
 	}
 	if meta.Profile != "" {
