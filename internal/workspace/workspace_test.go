@@ -187,6 +187,45 @@ func TestValidateAndCommitGuardsForbiddenAndSize(t *testing.T) {
 	}
 }
 
+func TestCommitDoesNotRunRepoHooks(t *testing.T) {
+	tmp, target := setupTestRemoteRepo(t)
+	ctx := context.Background()
+	mgr := New(config.Config{
+		WorkspaceRoot: filepath.Join(tmp, "ws"),
+		GitCommand:    "git",
+	}, nil)
+
+	wt, err := mgr.PrepareWorktree(ctx, target, 11, "auto/issue-11", "", "")
+	if err != nil {
+		t.Fatalf("PrepareWorktree() error = %v", err)
+	}
+	defer func() { _ = mgr.CleanupWorktree(ctx, target, 11) }()
+
+	common := strings.TrimSpace(runGit(t, wt, "rev-parse", "--path-format=absolute", "--git-common-dir"))
+	hooks := filepath.Join(common, "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hook := filepath.Join(hooks, "pre-commit")
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho 'linting could not start' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(wt, "note.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := mgr.ValidateAndCommitIn(ctx, wt, "land the task", nil, nil, 1024*1024)
+	if err != nil {
+		t.Fatalf("ValidateAndCommitIn() ran a repo hook and failed the commit: %v", err)
+	}
+	if !changed {
+		t.Fatal("ValidateAndCommitIn() reported no change")
+	}
+	if got := strings.TrimSpace(runGit(t, wt, "log", "-1", "--pretty=%s")); got != "land the task" {
+		t.Fatalf("commit subject = %q", got)
+	}
+}
+
 func TestConcurrentWorktreesAndPRCheckout(t *testing.T) {
 	tmp, target := setupTestRemoteRepo(t)
 	ctx := context.Background()

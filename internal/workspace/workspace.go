@@ -479,7 +479,7 @@ func (manager *Manager) ValidateAndCommitIn(ctx context.Context, worktreeDir, me
 		}
 	}
 
-	if _, err := manager.gitAt(ctx, worktreeDir, "-c", "user.name=issue-autosync", "-c", "user.email=issue-autosync@users.noreply.github.com", "commit", "-m", message); err != nil {
+	if _, err := manager.gitAt(ctx, worktreeDir, "-c", "user.name=issue-autosync", "-c", "user.email=issue-autosync@users.noreply.github.com", "commit", "--no-verify", "-m", message); err != nil {
 		return false, err
 	}
 	return true, nil
