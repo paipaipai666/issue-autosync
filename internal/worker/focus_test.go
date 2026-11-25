@@ -54,6 +54,9 @@ func TestNarrowReviewerThatEditsTheTreeFailsTheTask(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if strings.Contains(call.Prompt, "Narrow focus:") {
+			return execx.Result{Stdout: "<findings>none</findings>"}, nil
+		}
 		return execx.Result{}, nil
 	}}
 	w := &Worker{
@@ -96,6 +99,9 @@ func TestNarrowReviewerEditsAreRecordedWhenObserving(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if strings.Contains(call.Prompt, "Narrow focus:") {
+			return execx.Result{Stdout: "<findings>none</findings>"}, nil
+		}
 		return execx.Result{}, nil
 	}}
 	w := &Worker{
@@ -127,11 +133,51 @@ func TestNarrowReviewerEditsAreRecordedWhenObserving(t *testing.T) {
 	}
 }
 
+func TestNarrowReviewerWithAnUnreadableBlockFailsTheTask(t *testing.T) {
+	cfg, fakeGH, ws := narrowReviewConfig(t)
+	ag := &fakeAgent{handler: func(_ int, call agentCall) (execx.Result, error) {
+		if strings.Contains(call.Prompt, "Narrow focus: dependency and runtime drift") {
+			return execx.Result{Stdout: "<findings>\n- **high** `internal/x.go:12` — the export disappeared\n</findings>"}, nil
+		}
+		return execx.Result{}, nil
+	}}
+	w := &Worker{
+		Config:    cfg,
+		GH:        fakeGH,
+		Workspace: ws,
+		Agent:     ag,
+		VerifyRunner: func(_ context.Context, _ string, _ execx.Options) (execx.Result, error) {
+			return execx.Result{}, nil
+		},
+		Now: func() time.Time { return time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC) },
+	}
+
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatalf("a handled task failure must not crash the run: %v", err)
+	}
+	if !gh.HasLabel(fakeGH.issues[91], "auto-sync-failed") {
+		t.Fatalf("an unreadable review must fail the task, labels = %+v", fakeGH.issues[91].Labels)
+	}
+	var failure string
+	for _, comment := range fakeGH.comments[91] {
+		failure += comment.Body
+	}
+	if !strings.Contains(failure, "printed no readable findings") {
+		t.Fatalf("the failure comment must say the review could not be read, got %q", failure)
+	}
+	if len(fakeGH.prs) != 0 {
+		t.Fatalf("no PR must be opened, got %+v", fakeGH.prs)
+	}
+}
+
 func TestFindingsReachTheApplierAndThePullRequest(t *testing.T) {
 	cfg, fakeGH, ws := narrowReviewConfig(t)
 	ag := &fakeAgent{handler: func(_ int, call agentCall) (execx.Result, error) {
 		if strings.Contains(call.Prompt, "Narrow focus: dependency and runtime drift") {
 			return execx.Result{Stdout: "<findings>\n- severity: high\n  file: internal/x.go:12\n  claim: removed export X\n  proof: go build failed\n</findings>"}, nil
+		}
+		if strings.Contains(call.Prompt, "Narrow focus:") {
+			return execx.Result{Stdout: "<findings>none</findings>"}, nil
 		}
 		return execx.Result{}, nil
 	}}

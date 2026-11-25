@@ -67,6 +67,75 @@ func TestRenderFindingsListsBySeverity(t *testing.T) {
 	}
 }
 
+func TestParseFindingsAcceptsMarkdownBullets(t *testing.T) {
+	text := "<findings>\n" +
+		"- **severity**: high\n" +
+		"  **file**: `internal/x.go:12`\n" +
+		"  **claim**: the export disappeared\n" +
+		"  **proof**: go build ./... failed\n" +
+		"* severity: low\n" +
+		"  file: README.md:3\n" +
+		"  claim: the version stamp is stale\n" +
+		"  proof: rg 0.5.7 showed 0.5.6\n" +
+		"</findings>"
+	findings, found := ParseFindings(text)
+	if !found {
+		t.Fatal("the block must be found")
+	}
+	if len(findings) != 2 {
+		t.Fatalf("findings = %d, want 2: %+v", len(findings), findings)
+	}
+	if findings[0].Severity != "high" || findings[0].File != "internal/x.go:12" || findings[0].Claim != "the export disappeared" {
+		t.Fatalf("first finding = %+v", findings[0])
+	}
+	if findings[1].Severity != "low" || findings[1].Claim != "the version stamp is stale" {
+		t.Fatalf("second finding = %+v", findings[1])
+	}
+}
+
+func TestParseFindingsDropsEntriesWithoutAClaim(t *testing.T) {
+	text := "<findings>\n" +
+		"- **high** `internal/x.go:12` — the export disappeared\n" +
+		"- severity: low\n" +
+		"  file: README.md:3\n" +
+		"  claim: the version stamp is stale\n" +
+		"</findings>"
+	findings, found := ParseFindings(text)
+	if !found {
+		t.Fatal("the block must be found")
+	}
+	if len(findings) != 1 {
+		t.Fatalf("findings = %+v, want only the entry that names a claim", findings)
+	}
+	if findings[0].Claim != "the version stamp is stale" {
+		t.Fatalf("kept the wrong entry: %+v", findings[0])
+	}
+}
+
+func TestParseFindingsRejectsABlockNothingCanRead(t *testing.T) {
+	text := "<findings>\n" +
+		"- **high** `internal/x.go:12` — the export disappeared\n" +
+		"- **low** `README.md:3` — stale version\n" +
+		"</findings>"
+	findings, found := ParseFindings(text)
+	if found {
+		t.Fatalf("a block with no readable finding must not count as a review, got %+v", findings)
+	}
+}
+
+func TestRenderFindingsSkipsEntriesWithoutAClaim(t *testing.T) {
+	rendered := RenderFindings([]Finding{
+		{Severity: "high"},
+		{Severity: "low", File: "README.md:3", Claim: "stale", Proof: "rg"},
+	})
+	if strings.Contains(rendered, "unspecified") {
+		t.Fatalf("an unreadable entry must not reach the pull request, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "README.md:3") {
+		t.Fatalf("the readable entry must stay, got:\n%s", rendered)
+	}
+}
+
 func TestBuildApplyReviewCarriesTheFindings(t *testing.T) {
 	text := BuildApplyReview(TaskPromptOptions{
 		Repo: "acme/backend", BaseBranch: "fork/main", IssueNumber: 7,

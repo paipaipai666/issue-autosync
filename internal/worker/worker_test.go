@@ -573,10 +573,17 @@ func (a *fakeAgent) Run(_ context.Context, promptText, session string, options e
 	handler := a.handler
 	sid := a.sessionID
 	a.mu.Unlock()
+	var result execx.Result
+	var err error
 	if handler != nil {
-		return handler(idx, call)
+		result, err = handler(idx, call)
+	} else {
+		result = execx.Result{Stdout: fmt.Sprintf(`{"type":"session","sessionId":%q}`, sid)}
 	}
-	return execx.Result{Stdout: fmt.Sprintf(`{"type":"session","sessionId":%q}`, sid)}, nil
+	if err == nil && strings.Contains(promptText, "Narrow focus:") && !strings.Contains(result.Stdout, "<findings>") {
+		result.Stdout += "\n<findings>none</findings>"
+	}
+	return result, err
 }
 
 func (a *fakeAgent) SessionID(output string) string {

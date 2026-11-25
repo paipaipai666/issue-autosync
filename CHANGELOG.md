@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.10
+
+### Fixed
+
+- A `<findings>` block the worker could not read was rendered as `- **unspecified**` entries and passed to `apply-review` as if it were a review. The parser now accepts bold or backticked keys, `-`/`*`/`+`/numbered bullets, and both "one bullet per finding" and "one bullet per field" shapes; an entry without a `claim` is dropped, `file` loses its backticks, and a block with nothing readable returns "not a review".
+- A narrow reviewer whose output contains no readable findings fails the task with `narrow review node "<id>" printed no readable findings; a review the worker cannot read did not happen`, instead of being logged as a warning and skipped. This is the silent-pass path the review split exists to close.
+
+### Changed
+
+- The PR body lists review findings only when they carry a claim, so an unreadable reviewer can no longer produce empty `**unspecified**` rows.
+
 ## 0.5.9
 
 ### Added

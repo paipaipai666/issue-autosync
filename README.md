@@ -122,7 +122,7 @@ The engine enforces the split, not the prompt: a focus node's tree digest must b
 </findings>
 ```
 
-`<findings>none</findings>` is the clean answer. A reply with no block at all is logged as a warning and is not treated as approval. Findings are written to `<log_dir>/findings/<issue>-<node>.md` (`0600`, outside the repository), passed verbatim to `apply-review`, and listed by severity in the draft PR body, so the maintainer can re-run the `proof` instead of trusting the reviewer.
+`<findings>none</findings>` is the clean answer. A reply the worker cannot read, or one with no block at all, fails the task with `narrow review node "<id>" printed no readable findings` — a review that cannot be read did not happen, and treating it as approval is how a silent pass gets through. Bold or backticked keys and `-`/`*` bullets are accepted, and an entry without a `claim` is dropped. Findings are written to `<log_dir>/findings/<issue>-<node>.md` (`0600`, outside the repository), passed verbatim to `apply-review`, and listed by severity in the draft PR body, so the maintainer can re-run the `proof` instead of trusting the reviewer.
 
 ### Risk tiers
 

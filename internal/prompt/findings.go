@@ -30,45 +30,113 @@ func ParseFindings(text string) ([]Finding, bool) {
 		return nil, true
 	}
 	var findings []Finding
-	var current *Finding
+	current := &Finding{}
+	started := false
+	startEntry := func() {
+		if started {
+			findings = append(findings, *current)
+		}
+		current = &Finding{}
+		started = true
+	}
 	for _, raw := range strings.Split(body, "\n") {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "-") {
-			if current != nil {
-				findings = append(findings, *current)
-			}
-			current = &Finding{}
-			line = strings.TrimSpace(strings.TrimPrefix(line, "-"))
+		body, bullet := cutBullet(line)
+		if bullet {
+			line = body
 			if line == "" {
 				continue
 			}
-		}
-		if current == nil {
-			current = &Finding{}
 		}
 		key, value, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
 		}
+		field := normalizeKey(key)
+		if bullet {
+			if !started || current.Claim != "" || current.has(field) {
+				startEntry()
+			}
+		} else if !started {
+			startEntry()
+		}
 		value = strings.TrimSpace(value)
-		switch strings.ToLower(strings.TrimSpace(key)) {
+		switch field {
 		case "severity":
 			current.Severity = strings.ToLower(value)
 		case "file":
-			current.File = value
+			current.File = strings.Trim(value, "`")
 		case "claim":
 			current.Claim = value
 		case "proof":
 			current.Proof = value
 		}
 	}
-	if current != nil {
+	if started {
 		findings = append(findings, *current)
 	}
-	return findings, true
+	readable := make([]Finding, 0, len(findings))
+	for _, finding := range findings {
+		if strings.TrimSpace(finding.Claim) == "" {
+			continue
+		}
+		readable = append(readable, finding)
+	}
+	if len(readable) == 0 {
+		return nil, false
+	}
+	return readable, true
+}
+
+func (finding Finding) has(field string) bool {
+	switch field {
+	case "severity":
+		return finding.Severity != ""
+	case "file":
+		return finding.File != ""
+	case "claim":
+		return finding.Claim != ""
+	case "proof":
+		return finding.Proof != ""
+	}
+	return false
+}
+
+func cutBullet(line string) (string, bool) {
+	for _, prefix := range []string{"-", "*", "+"} {
+		rest, ok := strings.CutPrefix(line, prefix)
+		if !ok {
+			continue
+		}
+		if rest == "" || rest[0] == ' ' || rest[0] == '\t' {
+			return strings.TrimSpace(rest), true
+		}
+	}
+	digits := 0
+	for digits < len(line) && line[digits] >= '0' && line[digits] <= '9' {
+		digits++
+	}
+	if digits > 0 && digits < len(line) {
+		for _, marker := range []string{".", ")"} {
+			rest, ok := strings.CutPrefix(line[digits:], marker)
+			if !ok {
+				continue
+			}
+			if rest == "" || rest[0] == ' ' || rest[0] == '\t' {
+				return strings.TrimSpace(rest), true
+			}
+		}
+	}
+	return "", false
+}
+
+func normalizeKey(key string) string {
+	key = strings.TrimSpace(key)
+	key = strings.Trim(key, "*_`")
+	return strings.ToLower(strings.TrimSpace(key))
 }
 
 func severityRank(severity string) int {
@@ -91,6 +159,9 @@ func RenderFindings(findings []Finding) string {
 	})
 	var body strings.Builder
 	for _, finding := range sorted {
+		if strings.TrimSpace(finding.Claim) == "" {
+			continue
+		}
 		severity := finding.Severity
 		if severity == "" {
 			severity = "unspecified"
