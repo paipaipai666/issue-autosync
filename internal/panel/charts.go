@@ -184,6 +184,7 @@ func tokenChartSVG(days []dayToken) template.HTML {
 		value := max - max*line/2
 		fmt.Fprintf(&b, `<text x="%.0f" y="%.0f" text-anchor="end">%s</text>`, left-8, y+3, shortTokens(value))
 	}
+	fmt.Fprintf(&b, `<line class="axis" x1="%.0f" y1="%.0f" x2="%.0f" y2="%.0f"/>`, left, plotTop+plotHeight, width-right, plotTop+plotHeight)
 	if len(days) > 0 {
 		step := plotWidth / float64(len(days))
 		barWidth := step * 0.58
@@ -207,6 +208,23 @@ func tokenChartSVG(days []dayToken) template.HTML {
 				fmt.Fprintf(&b, `<text x="%.1f" y="%.0f" text-anchor="middle">%s</text>`, x+barWidth/2, height-10, template.HTMLEscapeString(day.Label))
 			}
 		}
+		today := days[len(days)-1]
+		if today.Total > 0 && max > 0 {
+			barHeight := plotHeight * float64(today.Total) / float64(max)
+			barTop := plotTop + plotHeight - barHeight
+			y := barTop + 12
+			if y > plotTop+plotHeight-4 {
+				y = plotTop + plotHeight - 4
+			}
+			todayX := left + step*float64(len(days)-1) + (step-barWidth)/2
+			labelX := todayX - 6
+			anchor := "end"
+			if labelX-left < 70 {
+				labelX = todayX + barWidth + 6
+				anchor = "start"
+			}
+			fmt.Fprintf(&b, `<text class="today-value" x="%.0f" y="%.0f" text-anchor="%s">%s</text>`, labelX, y, anchor, groupThousands(today.Total))
+		}
 	}
 	b.WriteString(`</svg>`)
 	return template.HTML(b.String())
@@ -221,4 +239,20 @@ func shortTokens(value int) string {
 	default:
 		return fmt.Sprintf("%d", value)
 	}
+}
+
+// groupThousands formats an integer with narrow spaces every three digits, the
+// one number format the panel uses everywhere.
+func groupThousands(value int) string {
+	digits := fmt.Sprintf("%d", value)
+	if len(digits) <= 3 {
+		return digits
+	}
+	var parts []string
+	for len(digits) > 3 {
+		parts = append([]string{digits[len(digits)-3:]}, parts...)
+		digits = digits[:len(digits)-3]
+	}
+	parts = append([]string{digits}, parts...)
+	return strings.Join(parts, " ")
 }

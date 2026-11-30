@@ -369,10 +369,27 @@ func (p *Panel) runDetail(id string) (runDetailJSON, error) {
 	}
 	detail := runDetailJSON{LogFile: run.LogFile, Steps: make([]stepJSON, 0, len(run.Steps))}
 	detail.runJSON = p.runJSON(run)
+	maxSeconds := 0.0
 	for _, step := range run.Steps {
+		if seconds := step.Duration.Seconds(); seconds > maxSeconds {
+			maxSeconds = seconds
+		}
+	}
+	for _, step := range run.Steps {
+		seconds := step.Duration.Seconds()
+		barPercent := 0
+		slowest := false
+		if maxSeconds > 0 && seconds > 0 {
+			barPercent = int(seconds / maxSeconds * 100)
+			if barPercent < 4 {
+				barPercent = 4
+			}
+			slowest = seconds == maxSeconds
+		}
 		detail.Steps = append(detail.Steps, stepJSON{
 			Path: step.Path, Node: step.Node, Type: step.Type, Attempt: step.Attempt,
-			Started: step.Started, DurationSeconds: step.Duration.Seconds(),
+			Started: step.Started, DurationSeconds: seconds,
+			BarPercent: barPercent, Slowest: slowest,
 			Exit: step.Exit, Output: step.Output,
 			Tokens: p.tokenJSON(step.Usage), HasTokens: step.HasUsage,
 		})
