@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -74,6 +75,8 @@ type stepJSON struct {
 	Attempt         int       `json:"attempt"`
 	Started         time.Time `json:"started"`
 	DurationSeconds float64   `json:"duration_seconds"`
+	BarPercent      int       `json:"-"`
+	Slowest         bool      `json:"-"`
 	Exit            *int      `json:"exit,omitempty"`
 	Output          string    `json:"output,omitempty"`
 	Tokens          tokenJSON `json:"tokens"`
@@ -344,15 +347,12 @@ func parseTemplates() *templateSet {
 		"seconds": func(value time.Duration) string {
 			return value.Round(time.Second).String()
 		},
-		"num": func(value int) string {
-			digits := fmt.Sprintf("%d", value)
-			var parts []string
-			for len(digits) > 3 {
-				parts = append([]string{digits[len(digits)-3:]}, parts...)
-				digits = digits[:len(digits)-3]
+		"num": groupThousands,
+		"base": func(path string) string {
+			if strings.TrimSpace(path) == "" {
+				return ""
 			}
-			parts = append([]string{digits}, parts...)
-			return strings.Join(parts, " ")
+			return filepath.Base(path)
 		},
 		"statusLabel": func(status string) string {
 			switch status {
@@ -395,18 +395,19 @@ func (p *Panel) render(w http.ResponseWriter, status int, name string, data any)
 
 const panelTemplates = `{{define "styles"}}
 :root{
---bg:#0b0d14;--side:#07080d;--card:#11141c;--raised:#1a1e28;--field:#0a0c12;
---line:rgba(238,240,245,.08);--line2:rgba(238,240,245,.16);
+--bg:#0b0d14;--side:#07080d;--card:#10131a;--raised:#161a23;--hover:#12161f;--field:#090b10;
+--line:rgba(238,240,245,.075);--line2:rgba(238,240,245,.15);
 --text:#eef0f5;--text2:#a3a9b8;--muted:#7a8296;
 --accent:#e0a04a;--ok:#4cc38a;--bad:#e5484d;
 --sans:"Inter","SF Pro Text","Segoe UI Variable Text",system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
 --mono:"JetBrains Mono","Geist Mono",ui-monospace,"Cascadia Mono",Consolas,monospace;
 --ease:cubic-bezier(.22,1,.36,1);
+--dur-fast:120ms;--dur:180ms;--dur-enter:320ms;
 }
-*{box-sizing:border-box}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#2a303c transparent}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--text);font:400 14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
-a{color:var(--text);text-decoration:none;border-bottom:1px solid transparent;transition:border-color 140ms var(--ease),color 140ms var(--ease)}
+body{margin:0;background:var(--bg);color:var(--text);font:400 14px/1.5 var(--sans);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+a{color:var(--text);text-decoration:none;border-bottom:1px solid transparent;transition:border-color var(--dur-fast) var(--ease),color var(--dur-fast) var(--ease)}
 a:hover{border-bottom-color:var(--line2)}
 a:focus-visible,button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
@@ -444,17 +445,18 @@ h2 .count{font:400 12px/1 var(--mono);color:var(--muted)}
 .fig .v-sub{font:400 13px/1 var(--mono);color:var(--muted);margin-left:4px}
 
 .table-wrap{overflow-x:auto;border-top:1px solid var(--line)}
-table{width:100%;border-collapse:collapse;font-size:13px}
-thead th{text-align:left;font-weight:400;font-size:12px;color:var(--muted);padding:12px 12px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
-tbody td{padding:12px;border-bottom:1px solid var(--line);vertical-align:middle;white-space:nowrap}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px}
+thead th{position:sticky;top:0;z-index:2;text-align:left;font-weight:400;font-size:12px;color:var(--muted);padding:10px 12px 9px;border-bottom:1px solid var(--line);background:var(--bg);white-space:nowrap}
+tbody td{padding:11px 12px;border-bottom:1px solid var(--line);vertical-align:middle;white-space:nowrap}
 tbody tr:last-child td{border-bottom:0}
-tbody tr{transition:background-color 120ms var(--ease)}
-tbody tr:hover{background:rgba(238,240,245,.025)}
+tbody tr{transition:background-color var(--dur-fast) var(--ease)}
+tbody tr:hover{background:var(--hover)}
 th.num,td.num{text-align:right;font-family:var(--mono);font-variant-numeric:tabular-nums}
 td.num{color:var(--text2)}
 .empty-row td{color:var(--muted);padding:20px 12px}
 
 .status{display:inline-flex;align-items:center;gap:8px;font-size:13px}
+.cell-status .status{color:var(--text2)}
 .dot{width:6px;height:6px;border-radius:50%;background:var(--muted);flex:none;display:inline-block}
 .status.st-done,.st-done{color:var(--ok)}
 .status.st-failed,.st-failed{color:var(--bad)}
@@ -466,6 +468,7 @@ td.num{color:var(--text2)}
 .status.st-needs-human .dot,.dot.st-needs-human,.dot.st-running,.dot.st-running-inline{background:var(--accent)}
 .status.st-interrupted .dot,.dot.st-interrupted{background:var(--muted)}
 .status.st-running .dot{background:var(--accent);animation:breathe 2.4s var(--ease) infinite}
+.cell-status .status,.cell-status .status.st-done,.cell-status .status.st-failed,.cell-status .status.st-needs-human,.cell-status .status.st-interrupted{color:var(--text2)}
 .dot.st-muted{background:var(--muted)}
 
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
@@ -492,6 +495,9 @@ select:hover,input:hover{border-color:var(--line2)}
 .step-path{font:400 13px/1.4 var(--mono)}
 .kind{font:400 11px/1 var(--mono);color:var(--muted)}
 .step-meta{margin-top:6px;font:400 12px/1.4 var(--mono);color:var(--muted)}
+.step-bar{height:3px;max-width:240px;margin-top:8px;background:var(--raised);border-radius:2px;overflow:hidden}
+.step-bar span{display:block;height:100%;background:#3a4353;border-radius:2px}
+.step-bar.slowest span{background:var(--accent)}
 details{display:inline-block}
 summary{cursor:pointer;color:var(--text2);font-size:12px;border-bottom:1px dashed var(--line2)}
 summary:hover{color:var(--text)}
@@ -505,7 +511,8 @@ pre{margin:0;background:var(--field);border:1px solid var(--line);border-radius:
 .graph{border:1px solid var(--line);border-radius:14px;background:#0d1017;padding:24px}
 .flow{display:block;width:100%;height:auto}
 .flow text{font-family:var(--mono)}
-.flow .node{fill:#12151d;stroke:var(--line2);stroke-width:1}
+.flow .node{fill:#12151d;stroke:var(--line2);stroke-width:1;transition:stroke var(--dur-fast) var(--ease),fill var(--dur-fast) var(--ease)}
+.flow g:hover .node{fill:#151925;stroke:var(--line2)}
 .flow .node-title{fill:var(--text);font-size:13px}
 .flow .node-kind{fill:var(--muted);font-size:11px;text-anchor:end}
 .flow .node-meta{fill:#8b93a3;font-size:11px}
@@ -527,10 +534,13 @@ pre{margin:0;background:var(--field);border:1px solid var(--line);border-radius:
 .panel-meta{font:400 12px/1 var(--mono);color:var(--muted)}
 .chart{display:block;width:100%;height:auto}
 .chart .grid{stroke:var(--line);stroke-width:1}
-.chart .bar{fill:#2b3341;transition:fill 140ms var(--ease)}
+.chart .axis{stroke:var(--line2);stroke-width:1}
+.chart .bar{fill:#2b3341;transition:fill var(--dur-fast) var(--ease)}
 .chart .bar:hover{fill:#39424f}
 .chart .bar.today{fill:var(--accent)}
+.chart .bar.today:hover{fill:#eab55f}
 .chart text{fill:var(--muted);font:400 10px var(--mono)}
+.chart .today-value{fill:var(--text);font:500 10px var(--mono)}
 .share-bar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--raised);margin:4px 0 16px}
 .share-bar .seg{display:block;height:100%}
 .share-bar .seg.st-done{background:var(--ok)}
@@ -593,6 +603,23 @@ main{padding:20px}
 .bar-row{grid-template-columns:minmax(80px,120px) minmax(0,1fr) auto}
 .panel{padding:16px}
 }
+@media (max-width:700px){
+.table-wrap.cards{overflow:visible;border-top:1px solid var(--line)}
+.cards table,.cards tbody,.cards tr,.cards td{display:block;width:auto}
+.cards thead{display:none}
+.cards tr{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px;padding:14px 0;border-bottom:1px solid var(--line)}
+.cards tr:last-child{border-bottom:0}
+.cards td{border:0;padding:0;white-space:normal;display:flex;flex-direction:column;gap:3px}
+.cards td::before{content:attr(data-label);font:400 11px/1.3 var(--sans);color:var(--muted)}
+.cards td.repo{grid-column:1/-1;font-size:13px}
+.cards td.num{text-align:left}
+.cards td.num::before{font-family:var(--sans)}
+.cards .empty-row{display:block;padding:16px 0;border-bottom:0}
+.cards .empty-row td{display:block;padding:0}
+.cards .empty-row td::before{content:""}
+h1{font-size:22px}
+.side nav{gap:4px;overflow-x:auto}
+}
 {{end}}
 
 {{define "head"}}<!doctype html>
@@ -605,20 +632,24 @@ main{padding:20px}
 <a class="{{if eq .Active "runs"}}active{{end}}" href="/panel/runs"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg>运行</a>
 <a class="{{if eq .Active "workflows"}}active{{end}}" href="/panel/workflows"><svg viewBox="0 0 24 24"><circle cx="5" cy="6" r="2"/><circle cx="19" cy="6" r="2"/><circle cx="12" cy="18" r="2"/><path d="M7 6h10M6 8l5 8M18 8l-5 8"/></svg>工作流</a>
 </nav>
-<div class="side-foot"><span class="dot"></span>只读面板<form method="post" action="/panel/logout"><button class="linkbtn" type="submit">退出</button></form></div>
+<div class="side-foot"><span class="dot"></span><span id="side-meta">只读面板</span><form method="post" action="/panel/logout"><button class="linkbtn" type="submit">退出</button></form></div>
 </aside><main>{{end}}
-{{define "foot"}}</main></div></body></html>{{end}}
+{{define "foot"}}</main></div>
+<script>
+(function(){var el=document.getElementById('side-meta');if(!el)return;fetch('/panel/api/overview',{headers:{'Accept':'application/json'}}).then(function(r){return r.ok?r.json():null;}).then(function(d){if(!d)return;el.textContent='队列 '+d.stats.queue_depth+' · 活跃 '+d.stats.active_workers;}).catch(function(){});})();
+</script>
+</body></html>{{end}}
 
-{{define "runtable"}}<div class="table-wrap"><table><thead><tr><th>仓库</th><th>Issue</th><th>Profile</th><th>状态</th><th class="num">步数</th><th class="num">耗时</th><th class="num">Token</th><th>开始</th></tr></thead><tbody>
+{{define "runtable"}}<div class="table-wrap cards"><table><thead><tr><th scope="col">仓库</th><th scope="col">Issue</th><th scope="col">Profile</th><th scope="col">状态</th><th scope="col" class="num">步数</th><th scope="col" class="num">耗时</th><th scope="col" class="num">Token</th><th scope="col">开始</th></tr></thead><tbody>
 {{range .}}<tr>
-<td class="mono">{{.Repo}}</td>
-<td><a class="mono" href="{{.IssueURL}}">#{{.Issue}}</a></td>
-<td class="mono">{{.Profile}}</td>
-<td><span class="status st-{{.Status}}"><span class="dot"></span>{{statusLabel .Status}}</span></td>
-<td class="num">{{.StepCount}}</td>
-<td class="num">{{dur .DurationSeconds}}</td>
-<td class="num">{{if .HasTokens}}{{num .Tokens.Total}}{{else}}—{{end}}</td>
-<td><a class="mono" href="/panel/runs/{{.ID}}">{{ts .Started}}</a></td>
+<td class="mono repo" data-label="仓库">{{.Repo}}</td>
+<td data-label="Issue"><a class="mono" href="{{.IssueURL}}">#{{.Issue}}</a></td>
+<td class="mono" data-label="Profile">{{.Profile}}</td>
+<td class="cell-status" data-label="状态"><span class="status st-{{.Status}}"><span class="dot"></span>{{statusLabel .Status}}</span></td>
+<td class="num" data-label="步数">{{.StepCount}}</td>
+<td class="num" data-label="耗时">{{dur .DurationSeconds}}</td>
+<td class="num" data-label="Token">{{if .HasTokens}}{{num .Tokens.Total}}{{else}}—{{end}}</td>
+<td data-label="开始"><a class="mono" href="/panel/runs/{{.ID}}">{{ts .Started}}</a></td>
 </tr>{{end}}</tbody></table></div>{{end}}
 
 {{define "login"}}<!doctype html>
@@ -639,7 +670,7 @@ main{padding:20px}
 
 {{define "overview"}}{{template "head" .}}
 <div class="page-head"><div><h1>概览</h1><p class="sub">serve 进程的实时状态与最近的运行记录</p></div>
-<div class="health"><span class="dot st-running"></span><span id="stat-health">实时</span></div></div>
+<div class="health"><span class="dot st-running"></span><span id="stat-health">实时</span><span class="panel-meta" id="stat-updated"></span></div></div>
 <section class="figures">
 <div class="fig"><span class="k">队列</span><span class="v" id="stat-queue">{{.Stats.QueueDepth}}</span></div>
 <div class="fig"><span class="k">活跃 worker</span><span class="v"><span id="stat-workers">{{.Stats.ActiveWorkers}}</span><span class="v-sub">/ {{.Stats.MaxConcurrency}}</span></span></div>
@@ -659,8 +690,8 @@ main{padding:20px}
 </section>
 </div>
 <h2>正在运行<span class="count" id="live-count">{{len .Live}}</span></h2>
-<div class="table-wrap"><table><thead><tr><th>仓库</th><th>Issue</th><th>Profile</th><th>当前步骤</th><th class="num">步数</th><th>开始</th></tr></thead>
-<tbody id="live-runs">{{if .Live}}{{range .Live}}<tr><td class="mono">{{.Repo}}</td><td class="mono">#{{.Issue}}</td><td class="mono">{{.Profile}}</td><td class="mono">{{.CurrentPath}}</td><td class="num">{{.Steps}}</td><td class="mono">{{ts .Started}}</td></tr>{{end}}{{else}}<tr class="empty-row"><td colspan="6">当前没有运行中的任务</td></tr>{{end}}</tbody></table></div>
+<div class="table-wrap cards"><table><thead><tr><th scope="col">仓库</th><th scope="col">Issue</th><th scope="col">Profile</th><th scope="col">当前步骤</th><th scope="col" class="num">步数</th><th scope="col">开始</th></tr></thead>
+<tbody id="live-runs">{{if .Live}}{{range .Live}}<tr><td class="mono repo" data-label="仓库">{{.Repo}}</td><td class="mono" data-label="Issue">#{{.Issue}}</td><td class="mono" data-label="Profile">{{.Profile}}</td><td class="mono" data-label="当前步骤">{{.CurrentPath}}</td><td class="num" data-label="步数">{{.Steps}}</td><td class="mono" data-label="开始">{{ts .Started}}</td></tr>{{end}}{{else}}<tr class="empty-row"><td colspan="6">当前没有运行中的任务</td></tr>{{end}}</tbody></table></div>
 <h2>最近运行<span class="count">{{len .Recent}}</span></h2>
 {{if .Recent}}{{template "runtable" .Recent}}{{else}}<p class="empty">还没有运行记录</p>{{end}}
 <h2>最近失败<span class="count">{{len .Failures}}</span></h2>
@@ -673,11 +704,11 @@ main{padding:20px}
   function fmtNum(v){return String(v).replace(/\B(?=(\d{3})+(?!\d))/g,' ');}
   function fmtUptime(ns){var s=Math.max(0,Math.round(ns/1e9));var h=Math.floor(s/3600),m=Math.floor(s/60)%60;if(h>0)return h+'h '+String(m).padStart(2,'0')+'m';if(m>0)return m+'m';return s+'s';}
   function fmtTime(iso){var d=new Date(iso);if(isNaN(d))return '—';var p=function(n){return String(n).padStart(2,'0');};return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());}
-  function cell(text,cls){var td=document.createElement('td');if(cls)td.className=cls;td.textContent=text;return td;}
+  function cell(text,cls,label){var td=document.createElement('td');if(cls)td.className=cls;if(label)td.setAttribute('data-label',label);td.textContent=text;return td;}
   function render(live){
     body.replaceChildren();
     if(!live||!live.length){var tr=document.createElement('tr');tr.className='empty-row';var td=cell('当前没有运行中的任务');td.colSpan=6;tr.appendChild(td);body.appendChild(tr);return;}
-    live.forEach(function(run){var tr=document.createElement('tr');tr.appendChild(cell(run.repo,'mono'));tr.appendChild(cell('#'+run.issue,'mono'));tr.appendChild(cell(run.profile,'mono'));tr.appendChild(cell(run.current_path||'—','mono'));tr.appendChild(cell(String(run.steps),'num'));tr.appendChild(cell(fmtTime(run.started),'mono'));body.appendChild(tr);});
+    live.forEach(function(run){var tr=document.createElement('tr');tr.appendChild(cell(run.repo,'mono repo','仓库'));tr.appendChild(cell('#'+run.issue,'mono','Issue'));tr.appendChild(cell(run.profile,'mono','Profile'));tr.appendChild(cell(run.current_path||'—','mono','当前步骤'));tr.appendChild(cell(String(run.steps),'num','步数'));tr.appendChild(cell(fmtTime(run.started),'mono','开始'));body.appendChild(tr);});
   }
   function tick(){
     fetch('/panel/api/overview',{headers:{'Accept':'application/json'}}).then(function(r){
@@ -691,6 +722,8 @@ main{padding:20px}
       text('stat-uptime',fmtUptime(d.stats.uptime_ns));
       text('stat-tokens',d.has_tokens?fmtNum(d.today_tokens.total):'—');
       text('live-count',String((d.live||[]).length));
+      text('side-meta','队列 '+d.stats.queue_depth+' · 活跃 '+d.stats.active_workers);
+      text('stat-updated','更新于 '+new Date().toLocaleTimeString('zh-CN',{hour12:false}));
       render(d.live);
       text('stat-health','实时');
       timer=setTimeout(tick,3000);
@@ -733,10 +766,11 @@ main{padding:20px}
 <div class="step">
 <div class="rail"><span class="dot st-{{exitClass .Exit}}"></span></div>
 <div><div class="step-head"><span class="step-path">{{.Path}}</span><span class="kind">{{.Type}}</span>{{if .Attempt}}<span class="kind">第 {{.Attempt}} 轮</span>{{end}}</div>
-<div class="step-meta">{{if .Exit}}exit {{.Exit}} · {{else}}{{end}}{{dur .DurationSeconds}}{{if .HasTokens}} · {{num .Tokens.Total}} token{{end}}</div></div>
+<div class="step-meta">{{if .Exit}}exit {{.Exit}} · {{else}}{{end}}{{dur .DurationSeconds}}{{if .HasTokens}} · {{num .Tokens.Total}} token{{end}}</div>
+{{if .DurationSeconds}}<div class="step-bar {{if .Slowest}}slowest{{end}}"><span style="width:{{.BarPercent}}%"></span></div>{{end}}</div>
 <div>{{if .Output}}<details><summary>输出</summary><pre>{{.Output}}</pre></details>{{else}}<span class="kind">无输出</span>{{end}}</div>
 </div>{{end}}</div>{{else}}<p class="empty">没有步骤记录</p>{{end}}
-<h2>运行日志</h2>
+<h2>运行日志<span class="count mono">{{base .Detail.LogFile}}</span></h2>
 {{if .LogTail}}<pre class="log">{{.LogTail}}</pre>{{else}}<p class="empty">日志不可读</p>{{end}}
 {{if .TaskLog}}<details class="fold"><summary>任务日志</summary><pre class="log">{{.TaskLog}}</pre></details>{{end}}
 {{range .Findings}}<details class="fold"><summary>审查发现 · {{.Name}}</summary><pre class="log">{{.Body}}</pre></details>{{end}}

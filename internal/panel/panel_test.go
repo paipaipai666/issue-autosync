@@ -248,3 +248,17 @@ func TestPanelWorkflowsAPIExpandsBuiltins(t *testing.T) {
 		t.Fatalf("general workflow = %+v", payload.Workflows[0])
 	}
 }
+
+func TestPanelRunPageShowsStepDurations(t *testing.T) {
+	f := newFixture(t)
+	recorder := f.do(t, http.MethodGet, "/panel/runs/"+f.runID, nil, true)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	body := recorder.Body.String()
+	for _, want := range []string{"step-bar", "运行日志", "issue-acme-widget-42-2026-11-30T09-00-00.log"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("run page missing %q", want)
+		}
+	}
+}
