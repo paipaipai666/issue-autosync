@@ -757,7 +757,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		evidence = append(evidence, remoteCheckRecord(branch, conclusion, failureLog))
 		if conclusion == "failure" {
 			logger.Printf("remote checks failed for %s issue #%d, running one repair round", target.Repo, issue.Number)
-			progress.Advance(ctx, "远端检查修复")
+			progress.Advance(ctx, "远端检查")
 			promptOpts.CIFailure = failureLog
 			repairPrompt := prompt.BuildCIRepair(promptOpts)
 			repairResult, repairErr := runner.Run(ctx, repairPrompt, "", execx.Options{
@@ -1062,6 +1062,9 @@ func buildProgressStages(profile config.ProfileConfig) []string {
 		stages = append(stages, "确定性验证门禁")
 	}
 	stages = append(stages, "提交并创建草稿 PR")
+	if profile.ShouldPollCI() {
+		stages = append(stages, "远端检查")
+	}
 	return stages
 }
 

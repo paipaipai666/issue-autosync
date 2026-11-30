@@ -116,7 +116,7 @@ func (runtime *nodeRunner) Agent(ctx context.Context, node workflow.Node, sessio
 	if node.Focus != "" {
 		before = runtime.Digest()
 	}
-	runtime.progress.Advance(ctx, nodeLabel(node))
+	runtime.progress.Advance(ctx, progressStageFor(node))
 	runtime.logger.Printf("running node %q (%s) for %s issue #%d", node.ID, runtime.runner.Name(), runtime.target.Repo, runtime.issue.Number)
 	result, runErr := runtime.runner.Run(ctx, promptText, session, execx.Options{
 		Dir:     runtime.wtDir,
@@ -151,7 +151,7 @@ func (runtime *nodeRunner) Commands(ctx context.Context, node workflow.Node, att
 	if len(node.Run) == 0 {
 		return workflow.NodeOutcome{}, nil
 	}
-	runtime.progress.Advance(ctx, nodeLabel(node))
+	runtime.progress.Advance(ctx, progressStageFor(node))
 	records := make([]workflow.Evidence, 0, len(node.Run))
 	exitCode := 0
 	for _, command := range node.Run {
@@ -345,15 +345,21 @@ func (runtime *nodeRunner) saveSession(ctx context.Context, nodeID, session stri
 	return nil
 }
 
-func nodeLabel(node workflow.Node) string {
+func progressStageFor(node workflow.Node) string {
 	switch node.Type {
-	case workflow.NodeAgent:
-		return "执行节点 " + node.ID
 	case workflow.NodeRun:
-		return "运行节点 " + node.ID
+		return "确定性验证门禁"
 	case workflow.NodeApproval:
-		return "等待确认 " + node.ID
+		return "提交并创建草稿 PR"
+	}
+	switch node.Preset {
+	case workflow.PresetVerifyFix, workflow.PresetCIRepair:
+		return "确定性验证门禁"
+	case workflow.PresetReview, workflow.PresetApplyReview:
+		return "独立代码审查"
+	case workflow.PresetTaskLog:
+		return "提交并创建草稿 PR"
 	default:
-		return "节点 " + node.ID
+		return "执行自动化任务"
 	}
 }
