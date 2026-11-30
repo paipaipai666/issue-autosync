@@ -17,6 +17,7 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/execx"
 	"github.com/paipaipai666/issue-autosync/internal/gh"
 	"github.com/paipaipai666/issue-autosync/internal/notify"
+	"github.com/paipaipai666/issue-autosync/internal/runlog"
 	wslease "github.com/paipaipai666/issue-autosync/internal/workspace"
 )
 
@@ -1531,4 +1532,8 @@ func TestLeaseIsReleasedWhenTheTaskFails(t *testing.T) {
 	if held != 0 {
 		t.Fatalf("%d lease(s) survived a failed task, so another host waits for the deadline", held)
 	}
+}
+
+func (a *fakeAgent) Usage(output string) (runlog.Usage, bool) {
+	return runlog.Usage{}, false
 }

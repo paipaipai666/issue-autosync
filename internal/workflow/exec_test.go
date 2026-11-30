@@ -13,21 +13,26 @@ type fakeRuntime struct {
 	agentCalls   []string
 	commandCalls []string
 	askCalls     []string
+	agentPaths   []string
+	commandPaths []string
+	askPaths     []string
 	exitCodes    map[string]int
 	agentSession string
 	digest       string
 	paused       bool
 }
 
-func (f *fakeRuntime) Agent(ctx context.Context, node workflow.Node, session string, attempt int) (workflow.NodeOutcome, error) {
+func (f *fakeRuntime) Agent(ctx context.Context, node workflow.Node, path string, session string, attempt int) (workflow.NodeOutcome, error) {
 	f.agentCalls = append(f.agentCalls, node.ID)
+	f.agentPaths = append(f.agentPaths, path)
 	outcome := workflow.NodeOutcome{Session: f.agentSession, ExitCode: f.exitCodes[node.ID]}
 	outcome.Session = session
 	return outcome, nil
 }
 
-func (f *fakeRuntime) Commands(ctx context.Context, node workflow.Node, attempt int) (workflow.NodeOutcome, error) {
+func (f *fakeRuntime) Commands(ctx context.Context, node workflow.Node, path string, attempt int) (workflow.NodeOutcome, error) {
 	f.commandCalls = append(f.commandCalls, node.ID)
+	f.commandPaths = append(f.commandPaths, path)
 	outcome := workflow.NodeOutcome{ExitCode: f.exitCodes[node.ID]}
 	if node.Evidence {
 		outcome.Evidence = []workflow.Evidence{{Command: node.Run[0], ExitCode: outcome.ExitCode, Output: "output of " + node.ID}}
@@ -35,8 +40,9 @@ func (f *fakeRuntime) Commands(ctx context.Context, node workflow.Node, attempt 
 	return outcome, nil
 }
 
-func (f *fakeRuntime) Ask(ctx context.Context, node workflow.Node) (bool, error) {
+func (f *fakeRuntime) Ask(ctx context.Context, node workflow.Node, path string) (bool, error) {
 	f.askCalls = append(f.askCalls, node.ID)
+	f.askPaths = append(f.askPaths, path)
 	return f.paused, nil
 }
 
@@ -207,5 +213,30 @@ func TestFailureStopsTheWorkflow(t *testing.T) {
 	}
 	if len(runtime.agentCalls) != 0 {
 		t.Fatalf("workflow continued after a failure: %v", runtime.agentCalls)
+	}
+}
+
+func TestRuntimeReceivesNodePath(t *testing.T) {
+	runtime := &fakeRuntime{exitCodes: map[string]int{}, digest: "d1"}
+	nodes := []workflow.Node{
+		{ID: "implement", Type: workflow.NodeAgent},
+		{ID: "repair", Type: workflow.NodeLoop, Max: 1, Until: workflow.UntilGatePassed,
+			OnExhausted: &workflow.Exhausted{Then: workflow.ExhaustProceed},
+			Nodes: []workflow.Node{
+				{ID: "gate", Type: workflow.NodeRun, Run: []string{"go test ./..."}, Evidence: true, OnFailure: workflow.FailureContinue},
+			}},
+		{ID: "confirm", Type: workflow.NodeApproval, Question: "ok?"},
+	}
+	if _, err := workflow.NewExecutor(nodes, runtime).Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if strings.Join(runtime.agentPaths, ",") != "implement" {
+		t.Fatalf("agent paths = %v", runtime.agentPaths)
+	}
+	if strings.Join(runtime.commandPaths, ",") != "repair/gate" {
+		t.Fatalf("command paths = %v", runtime.commandPaths)
+	}
+	if strings.Join(runtime.askPaths, ",") != "confirm" {
+		t.Fatalf("approval paths = %v", runtime.askPaths)
 	}
 }

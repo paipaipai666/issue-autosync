@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -31,6 +32,8 @@ const (
 	defaultWebhookPath         = "/webhook/github"
 	defaultPollInterval        = 10 * time.Minute
 	defaultQueueSize           = 128
+	defaultPanelSessionTTL     = 12 * time.Hour
+	defaultRunRetentionDays    = 30
 )
 
 // ServerConfig configures the long-running serve webhook/polling daemon.
@@ -40,6 +43,72 @@ type ServerConfig struct {
 	WebhookSecret string
 	PollInterval  time.Duration
 	QueueSize     int
+}
+
+// PanelConfig configures the read-only web panel. Credentials live in the
+// environment file, never in the JSONC config.
+type PanelConfig struct {
+	Enabled          bool
+	User             string
+	PasswordHash     string
+	Secret           string
+	SessionTTL       time.Duration
+	RunRetentionDays int
+}
+
+// Validate refuses a panel that is enabled without the credentials it needs.
+func (p PanelConfig) Validate() error {
+	if !p.Enabled {
+		return nil
+	}
+	var missing []string
+	if p.User == "" {
+		missing = append(missing, "AUTOSYNC_PANEL_USER")
+	}
+	if p.PasswordHash == "" {
+		missing = append(missing, "AUTOSYNC_PANEL_PASSWORD_HASH")
+	}
+	if p.Secret == "" {
+		missing = append(missing, "AUTOSYNC_PANEL_SECRET")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("panel is enabled but %s not set", strings.Join(missing, ", "))
+	}
+	if p.SessionTTL <= 0 {
+		return errors.New("panel session_ttl must be positive")
+	}
+	if p.RunRetentionDays <= 0 {
+		return errors.New("panel run_retention_days must be positive")
+	}
+	return nil
+}
+
+func buildPanelConfig(getenv func(string) string) (PanelConfig, error) {
+	cfg := PanelConfig{SessionTTL: defaultPanelSessionTTL, RunRetentionDays: defaultRunRetentionDays}
+	if getenv == nil {
+		return cfg, nil
+	}
+	cfg.User = strings.TrimSpace(getenv("AUTOSYNC_PANEL_USER"))
+	cfg.PasswordHash = strings.TrimSpace(getenv("AUTOSYNC_PANEL_PASSWORD_HASH"))
+	cfg.Secret = strings.TrimSpace(getenv("AUTOSYNC_PANEL_SECRET"))
+	if raw := strings.TrimSpace(getenv("AUTOSYNC_PANEL_ENABLED")); raw != "" {
+		cfg.Enabled = raw != "0" && !strings.EqualFold(raw, "false")
+	}
+	if raw := strings.TrimSpace(getenv("AUTOSYNC_PANEL_SESSION_TTL")); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		if err != nil || parsed <= 0 {
+			return PanelConfig{}, fmt.Errorf("AUTOSYNC_PANEL_SESSION_TTL must be a positive duration, got %q", raw)
+		}
+		cfg.SessionTTL = parsed
+	}
+	if raw := strings.TrimSpace(getenv("AUTOSYNC_PANEL_RUN_RETENTION_DAYS")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			return PanelConfig{}, fmt.Errorf("AUTOSYNC_PANEL_RUN_RETENTION_DAYS must be a positive integer, got %q", raw)
+		}
+		cfg.RunRetentionDays = parsed
+	}
+	return cfg, nil
 }
 
 // NotifyTarget configures one outbound notification channel.
@@ -151,6 +220,7 @@ type Config struct {
 	Profiles            map[string]ProfileConfig
 	Repos               []RepoTarget
 	Server              ServerConfig
+	Panel               PanelConfig
 	Notify              NotifyConfig
 	Sandbox             SandboxConfig
 	GateMode            gates.Mode
@@ -351,6 +421,10 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	panelCfg, err := buildPanelConfig(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 
 	return Config{
 		Repo:                repo,
@@ -390,6 +464,7 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 		Profiles:            profiles,
 		Repos:               []RepoTarget{repoTarget},
 		Server:              serverCfg,
+		Panel:               panelCfg,
 		Notify:              notifyCfg,
 		Sandbox:             sandboxCfg,
 		GateMode:            gateMode,
@@ -488,6 +563,7 @@ type rawFileConfig struct {
 	Profiles            map[string]rawProfileConfig `json:"profiles"`
 	Repos               []rawRepoTarget             `json:"repos"`
 	Server              rawServerConfig             `json:"server"`
+	Panel               rawPanelConfig              `json:"panel"`
 	Notify              rawNotifyConfig             `json:"notify"`
 	Sandbox             rawSandboxConfig            `json:"sandbox"`
 }
@@ -508,6 +584,12 @@ type rawServerConfig struct {
 	WebhookSecretFile string `json:"webhook_secret_file"`
 	PollInterval      string `json:"poll_interval"`
 	QueueSize         *int   `json:"queue_size"`
+}
+
+type rawPanelConfig struct {
+	Enabled          *bool  `json:"enabled"`
+	SessionTTL       string `json:"session_ttl"`
+	RunRetentionDays *int   `json:"run_retention_days"`
 }
 
 type rawNotifyTarget struct {
@@ -699,6 +781,26 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	panelCfg, err := buildPanelConfig(getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	if raw.Panel.Enabled != nil {
+		panelCfg.Enabled = *raw.Panel.Enabled
+	}
+	if strings.TrimSpace(raw.Panel.SessionTTL) != "" {
+		parsed, parseErr := time.ParseDuration(strings.TrimSpace(raw.Panel.SessionTTL))
+		if parseErr != nil || parsed <= 0 {
+			return Config{}, fmt.Errorf("panel.session_ttl must be a positive duration, got %q", raw.Panel.SessionTTL)
+		}
+		panelCfg.SessionTTL = parsed
+	}
+	if raw.Panel.RunRetentionDays != nil {
+		if *raw.Panel.RunRetentionDays <= 0 {
+			return Config{}, fmt.Errorf("panel.run_retention_days must be positive")
+		}
+		panelCfg.RunRetentionDays = *raw.Panel.RunRetentionDays
+	}
 
 	profiles, err := buildProfiles(raw.Profiles, strings.TrimSpace(raw.Agent))
 	if err != nil {
@@ -775,6 +877,7 @@ func LoadFile(path string, getenv func(string) string) (Config, error) {
 		Profiles:            profiles,
 		Repos:               repos,
 		Server:              serverCfg,
+		Panel:               panelCfg,
 		Notify:              notifyCfg,
 		Sandbox:             sandboxCfg,
 		GateMode:            gateMode,
