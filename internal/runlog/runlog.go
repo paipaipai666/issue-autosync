@@ -359,15 +359,15 @@ func (u *Usage) Add(other Usage) {
 
 // LiveRun is the in-process state of a run that has not finished yet.
 type LiveRun struct {
-	ID          string
-	Repo        string
-	Issue       int
-	Profile     string
-	Started     time.Time
-	CurrentPath string
-	CurrentNode string
-	StepStarted time.Time
-	Steps       int
+	ID          string    `json:"id"`
+	Repo        string    `json:"repo"`
+	Issue       int       `json:"issue"`
+	Profile     string    `json:"profile"`
+	Started     time.Time `json:"started"`
+	CurrentPath string    `json:"current_path"`
+	CurrentNode string    `json:"current_node"`
+	StepStarted time.Time `json:"step_started"`
+	Steps       int       `json:"steps"`
 }
 
 // Live is the registry of runs this process is executing right now.

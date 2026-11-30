@@ -26,10 +26,10 @@ const (
 
 // Stats is the live server state the overview shows.
 type Stats struct {
-	QueueDepth     int
-	ActiveWorkers  int
-	MaxConcurrency int
-	Uptime         time.Duration
+	QueueDepth     int           `json:"queue_depth"`
+	ActiveWorkers  int           `json:"active_workers"`
+	MaxConcurrency int           `json:"max_concurrency"`
+	Uptime         time.Duration `json:"uptime_ns"`
 }
 
 // Options wires the panel to the worker's data without handing it the whole config.
@@ -96,12 +96,12 @@ func (p *Panel) handleLoginForm(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/panel/", http.StatusSeeOther)
 		return
 	}
-	p.render(w, http.StatusOK, "login", map[string]any{"Error": ""})
+	p.render(w, http.StatusOK, "login", map[string]any{"Error": "", "TTL": ttlText(p.auth)})
 }
 
 func (p *Panel) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		p.render(w, http.StatusBadRequest, "login", map[string]any{"Error": "表单无法解析。"})
+		p.render(w, http.StatusBadRequest, "login", map[string]any{"Error": "表单无法解析", "TTL": ttlText(p.auth)})
 		return
 	}
 	user := r.PostFormValue("user")
@@ -110,10 +110,10 @@ func (p *Panel) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		if wait > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-			p.render(w, http.StatusTooManyRequests, "login", map[string]any{"Error": "尝试次数过多，请稍后再试。"})
+			p.render(w, http.StatusTooManyRequests, "login", map[string]any{"Error": "尝试次数过多，请稍后再试", "TTL": ttlText(p.auth)})
 			return
 		}
-		p.render(w, http.StatusUnauthorized, "login", map[string]any{"Error": "用户名或密码不正确。"})
+		p.render(w, http.StatusUnauthorized, "login", map[string]any{"Error": "用户名或密码不正确", "TTL": ttlText(p.auth)})
 		return
 	}
 	p.auth.SetSession(w, user)
@@ -136,6 +136,7 @@ func (p *Panel) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	data := p.overviewData(runs)
 	data.User = p.auth.user
+	data.Active = "overview"
 	p.render(w, http.StatusOK, "overview", data)
 }
 
@@ -153,9 +154,10 @@ func (p *Panel) handleRuns(w http.ResponseWriter, r *http.Request) {
 		Status: strings.TrimSpace(r.URL.Query().Get("status")),
 	}
 	p.render(w, http.StatusOK, "runs", map[string]any{
-		"User":  p.auth.user,
-		"Runs":  p.runJSONList(filter.apply(runs)),
-		"Repos": p.repoNames(),
+		"User":   p.auth.user,
+		"Active": "runs",
+		"Runs":   p.runJSONList(filter.apply(runs)),
+		"Repos":  p.repoNames(),
 		"Statuses": []string{
 			runlog.StatusRunning, runlog.StatusDone, runlog.StatusFailed,
 			runlog.StatusNeedsHuman, runlog.StatusInterrupted,
@@ -180,6 +182,7 @@ func (p *Panel) handleRun(w http.ResponseWriter, r *http.Request) {
 	logTail, _ := p.readLogFile(detail.LogFile)
 	p.render(w, http.StatusOK, "run", map[string]any{
 		"User":     p.auth.user,
+		"Active":   "runs",
 		"Detail":   detail,
 		"LogTail":  logTail,
 		"TaskLog":  p.taskLogText(detail.Issue),
@@ -201,7 +204,7 @@ func (p *Panel) handleWorkflows(w http.ResponseWriter, r *http.Request) {
 		views[index].RunCount = counts[views[index].Repo+"|"+views[index].Profile]
 	}
 	p.render(w, http.StatusOK, "workflows", map[string]any{
-		"User": p.auth.user, "Views": views, "Problems": problems,
+		"User": p.auth.user, "Active": "workflows", "Views": views, "Problems": problems,
 	})
 }
 
@@ -222,9 +225,15 @@ func (p *Panel) handleWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	runs, _ := p.loadRuns()
 	filter := runFilter{Repo: repo, Profile: profile, Limit: 20}
+	filtered := filter.apply(runs)
+	for _, run := range runs {
+		if run.Repo == repo && run.Profile == profile {
+			view.RunCount++
+		}
+	}
 	p.render(w, http.StatusOK, "workflow", map[string]any{
-		"User": p.auth.user, "View": view, "SVG": workflowSVG(view.Nodes),
-		"Runs": p.runJSONList(filter.apply(runs)),
+		"User": p.auth.user, "Active": "workflows", "View": view, "SVG": workflowSVG(view.Nodes),
+		"Runs": p.runJSONList(filtered),
 	})
 }
 
@@ -568,6 +577,14 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+func ttlText(auth *Auth) string {
+	ttl := auth.SessionTTL()
+	if hours := int(ttl.Hours()); hours > 0 && ttl == time.Duration(hours)*time.Hour {
+		return fmt.Sprintf("%d 小时", hours)
+	}
+	return ttl.Round(time.Minute).String()
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

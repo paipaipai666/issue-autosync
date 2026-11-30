@@ -204,7 +204,7 @@ func TestPanelWorkflowGraphShowsNodesAndGuards(t *testing.T) {
 		t.Fatalf("status = %d", page.Code)
 	}
 	body := page.Body.String()
-	for _, want := range []string{"<svg", "implement", "regate", "tree_changed", "MAX 2"} {
+	for _, want := range []string{"<svg", "implement", "regate", "tree_changed", "最多 2 次"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("workflow page missing %q", want)
 		}

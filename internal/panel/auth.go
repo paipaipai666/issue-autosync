@@ -256,3 +256,8 @@ func (a *Auth) ClearSession(w http.ResponseWriter) {
 		Expires: time.Unix(0, 0), MaxAge: -1,
 	})
 }
+
+// SessionTTL reports the configured session lifetime for the login page.
+func (a *Auth) SessionTTL() time.Duration {
+	return a.ttl
+}
