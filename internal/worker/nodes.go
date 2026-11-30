@@ -216,7 +216,7 @@ func (runtime *nodeRunner) recordFocus(ctx context.Context, node workflow.Node, 
 				node.ID), runtime.logger)
 		}
 	}
-	findings, found := prompt.ParseFindings(stdout)
+	findings, found := prompt.ParseFindingsOutput(stdout)
 	if !found {
 		return fmt.Errorf("narrow review node %q printed no readable findings; a review the worker cannot read did not happen", node.ID)
 	}
