@@ -505,6 +505,7 @@ func BuildCIRepair(opts TaskPromptOptions) string {
 		"Reproduce the failure with the cheapest command that exercises the same gate, fix the root cause in the working tree, and leave the changes uncommitted.",
 		"Some gates cannot run on this host, for example the full lint pass. When that is the case, fix the reported error directly instead of trying to run the whole gate locally.",
 		"Do not disable, skip, or weaken the failing check, and do not expand the task goal.",
+		"Follow the repository's AGENTS.md: when the failure needs a maintainer's approval or a policy decision rather than a code fix, stop and report it instead of working around it.",
 	)
 	lines = append(lines, workingRulesWithDecision(opts.DecisionFile, isVersionSync(opts.Mode))...)
 	return strings.Join(lines, "\n")

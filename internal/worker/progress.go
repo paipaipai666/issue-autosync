@@ -74,11 +74,6 @@ func (p *progressTracker) Advance(ctx context.Context, stageName string) {
 	if p == nil || p.commentID <= 0 {
 		return
 	}
-	now := p.now()
-	if p.current >= 0 && p.current < len(p.stages) {
-		p.stages[p.current].Status = "done"
-		p.stages[p.current].Elapsed = now.Sub(p.stageStart)
-	}
 	targetIdx := -1
 	for i := range p.stages {
 		if p.stages[i].Name == stageName {
@@ -86,16 +81,28 @@ func (p *progressTracker) Advance(ctx context.Context, stageName string) {
 			break
 		}
 	}
-	if targetIdx >= 0 {
-		for i := p.current + 1; i < targetIdx; i++ {
-			if p.stages[i].Status == "pending" {
-				p.stages[i].Status = "skipped"
-			}
+	if targetIdx < 0 {
+		if p.logger != nil {
+			p.logger.Printf("warning: progress stage %q is not in this profile's stage list; leaving the current stage active", stageName)
 		}
-		p.current = targetIdx
-		p.stages[targetIdx].Status = "active"
-		p.stageStart = now
+		return
 	}
+	if targetIdx <= p.current {
+		return
+	}
+	now := p.now()
+	if p.current >= 0 && p.current < len(p.stages) {
+		p.stages[p.current].Status = "done"
+		p.stages[p.current].Elapsed = now.Sub(p.stageStart)
+	}
+	for i := p.current + 1; i < targetIdx; i++ {
+		if p.stages[i].Status == "pending" {
+			p.stages[i].Status = "skipped"
+		}
+	}
+	p.current = targetIdx
+	p.stages[targetIdx].Status = "active"
+	p.stageStart = now
 	p.patch(ctx, "running", "")
 }
 
