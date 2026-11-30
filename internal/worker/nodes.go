@@ -11,73 +11,19 @@ import (
 
 	"github.com/paipaipai666/issue-autosync/internal/agent"
 	"github.com/paipaipai666/issue-autosync/internal/config"
+	"github.com/paipaipai666/issue-autosync/internal/effective"
 	"github.com/paipaipai666/issue-autosync/internal/execx"
 	"github.com/paipaipai666/issue-autosync/internal/gh"
 	"github.com/paipaipai666/issue-autosync/internal/logging"
 	"github.com/paipaipai666/issue-autosync/internal/metadata"
 	"github.com/paipaipai666/issue-autosync/internal/prompt"
+	"github.com/paipaipai666/issue-autosync/internal/runlog"
 	"github.com/paipaipai666/issue-autosync/internal/tasklog"
 	"github.com/paipaipai666/issue-autosync/internal/workflow"
 )
 
 func profileOutcome(profile config.ProfileConfig) workflow.Outcome {
-	if profile.Outcome != "" {
-		return profile.Outcome
-	}
-	if profile.Mode == config.ProfileModeInvestigate {
-		return workflow.OutcomeReport
-	}
-	return workflow.OutcomeDraftPR
-}
-
-func builtinNodes(profile config.ProfileConfig) []workflow.Node {
-	if profile.Mode == config.ProfileModeInvestigate {
-		return []workflow.Node{{ID: "investigate", Type: workflow.NodeAgent, Preset: workflow.PresetInitial}}
-	}
-
-	nodes := []workflow.Node{{ID: "implement", Type: workflow.NodeAgent, Preset: workflow.PresetInitial, Session: workflow.SessionResume}}
-	if len(profile.VerifyCommands) > 0 {
-		nodes = append(nodes, workflow.Node{
-			ID: "repair", Type: workflow.NodeLoop, Max: 2, Until: workflow.UntilGatePassed,
-			OnExhausted: &workflow.Exhausted{Then: workflow.ExhaustFail},
-			Nodes: []workflow.Node{
-				{ID: "fix", Type: workflow.NodeAgent, Preset: workflow.PresetVerifyFix, Session: workflow.SessionPrevious, When: workflow.GuardGateFailed},
-				{ID: "gate", Type: workflow.NodeRun, Run: profile.VerifyCommands, Evidence: true, OnFailure: workflow.FailureContinue},
-			},
-		})
-	}
-	if profile.ShouldRunReview() {
-		nodes = append(nodes, reviewNodes(profile)...)
-	}
-	if profile.ShouldRunTaskLog() {
-		nodes = append(nodes, workflow.Node{ID: "tasklog", Type: workflow.NodeAgent, Preset: workflow.PresetTaskLog, Session: workflow.SessionPrevious})
-	}
-	return nodes
-}
-
-func reviewNodes(profile config.ProfileConfig) []workflow.Node {
-	nodes := make([]workflow.Node, 0, len(prompt.FocusNames())+2)
-	for _, focus := range prompt.FocusNames() {
-		nodes = append(nodes, workflow.Node{
-			ID:     "review-" + focus,
-			Type:   workflow.NodeAgent,
-			Preset: workflow.PresetReview,
-			Focus:  focus,
-		})
-	}
-	nodes = append(nodes, workflow.Node{
-		ID:      "apply-review",
-		Type:    workflow.NodeAgent,
-		Preset:  workflow.PresetApplyReview,
-		Session: workflow.SessionResume,
-	})
-	if len(profile.VerifyCommands) > 0 {
-		nodes = append(nodes, workflow.Node{
-			ID: "regate", Type: workflow.NodeRun, Run: profile.VerifyCommands,
-			Evidence: true, When: workflow.GuardTreeChanged,
-		})
-	}
-	return nodes
+	return effective.Outcome(profile)
 }
 
 type nodeRunner struct {
@@ -103,11 +49,18 @@ type nodeRunner struct {
 	lastFailure    string
 	evidence       []prompt.VerificationRecord
 	reviewFindings []string
+	runID          string
 }
 
 func (runtime *nodeRunner) Digest() string { return runtime.worker.treeDigest(runtime.wtDir) }
 
-func (runtime *nodeRunner) Agent(ctx context.Context, node workflow.Node, session string, attempt int) (workflow.NodeOutcome, error) {
+func (runtime *nodeRunner) Agent(ctx context.Context, node workflow.Node, path string, session string, attempt int) (workflow.NodeOutcome, error) {
+	started := runtime.beginStep(node, path, attempt)
+	exitCode := 1
+	var output string
+	var usage *runlog.Usage
+	defer func() { runtime.endStep(node, path, attempt, started, &exitCode, output, usage) }()
+
 	promptText, timeout, err := runtime.buildPrompt(node)
 	if err != nil {
 		return workflow.NodeOutcome{}, err
@@ -125,6 +78,11 @@ func (runtime *nodeRunner) Agent(ctx context.Context, node workflow.Node, sessio
 		Stream:  runtime.logger.Writer(),
 	})
 	logAgentTails(node.ID, result, runtime.logger)
+	exitCode = result.ExitCode
+	output = execx.Tail(result.Stdout+"\n"+result.Stderr, 80)
+	if reported, ok := runtime.runner.Usage(result.Stdout); ok {
+		usage = &reported
+	}
 	if runErr != nil {
 		return workflow.NodeOutcome{}, runErr
 	}
@@ -147,13 +105,16 @@ func (runtime *nodeRunner) Agent(ctx context.Context, node workflow.Node, sessio
 	return workflow.NodeOutcome{Session: detected, ExitCode: result.ExitCode}, nil
 }
 
-func (runtime *nodeRunner) Commands(ctx context.Context, node workflow.Node, attempt int) (workflow.NodeOutcome, error) {
+func (runtime *nodeRunner) Commands(ctx context.Context, node workflow.Node, path string, attempt int) (workflow.NodeOutcome, error) {
+	started := runtime.beginStep(node, path, attempt)
+	exitCode := 0
+	var combined strings.Builder
+	defer func() { runtime.endStep(node, path, attempt, started, &exitCode, combined.String(), nil) }()
 	if len(node.Run) == 0 {
 		return workflow.NodeOutcome{}, nil
 	}
 	runtime.progress.Advance(ctx, nodeLabel(node))
 	records := make([]workflow.Evidence, 0, len(node.Run))
-	exitCode := 0
 	for _, command := range node.Run {
 		result, runErr := runtime.worker.runShell(ctx, command, execx.Options{
 			Dir:     runtime.wtDir,
@@ -166,6 +127,7 @@ func (runtime *nodeRunner) Commands(ctx context.Context, node workflow.Node, att
 			code = 1
 		}
 		output := execx.Tail(result.Stdout+"\n"+result.Stderr, 25)
+		combined.WriteString(fmt.Sprintf("%s: exit %d\n%s\n", command, code, output))
 		records = append(records, workflow.Evidence{Command: command, ExitCode: code, Output: output})
 		if node.Evidence {
 			runtime.evidence = append(runtime.evidence, prompt.VerificationRecord{Command: command, ExitCode: code, Output: output})
@@ -185,10 +147,13 @@ func (runtime *nodeRunner) Commands(ctx context.Context, node workflow.Node, att
 	return workflow.NodeOutcome{ExitCode: exitCode, Evidence: records}, nil
 }
 
-func (runtime *nodeRunner) Ask(ctx context.Context, node workflow.Node) (bool, error) {
+func (runtime *nodeRunner) Ask(ctx context.Context, node workflow.Node, path string) (bool, error) {
 	if runtime.answer != "" {
 		return false, nil
 	}
+	started := runtime.beginStep(node, path, 0)
+	exitCode := 0
+	defer func() { runtime.endStep(node, path, 0, started, &exitCode, "", nil) }()
 	question := node.Question
 	if question == "" {
 		question = "自动流程需要你的确认后继续。"
@@ -196,7 +161,59 @@ func (runtime *nodeRunner) Ask(ctx context.Context, node workflow.Node) (bool, e
 	runtime.worker.comment(ctx, runtime.ghClient, runtime.issue.Number, "## 需要你的确认\n\n"+question, runtime.logger)
 	runtime.worker.labels(ctx, runtime.ghClient, runtime.issue.Number, []string{runtime.target.Labels.NeedsHuman}, []string{runtime.target.Labels.Running}, runtime.logger)
 	runtime.progress.Finish(ctx, "needs-human", "等待人工确认")
+	exitCode = 1
 	return true, nil
+}
+
+func (runtime *nodeRunner) beginStep(node workflow.Node, path string, attempt int) time.Time {
+	started := runtime.worker.now()
+	if runtime.runID == "" {
+		return started
+	}
+	if runtime.worker.Live != nil {
+		runtime.worker.Live.Step(runtime.runID, path, string(node.Type), started)
+	}
+	if runtime.worker.RunLog != nil {
+		event := runlog.Event{
+			Type: runlog.EventStepStarted, ID: runtime.runID, Time: started,
+			Path: path, Node: node.ID, NodeType: string(node.Type), Attempt: attempt,
+		}
+		if err := runtime.worker.RunLog.Write(event); err != nil {
+			runtime.logger.Printf("warning: record step start for %q: %v", path, err)
+		}
+	}
+	return started
+}
+
+func (runtime *nodeRunner) endStep(node workflow.Node, path string, attempt int, started time.Time, exitCode *int, output string, usage *runlog.Usage) {
+	if runtime.runID == "" || runtime.worker.RunLog == nil {
+		return
+	}
+	finished := runtime.worker.now()
+	event := runlog.Event{
+		Type: runlog.EventStepFinished, ID: runtime.runID, Time: finished,
+		Path: path, Node: node.ID, NodeType: string(node.Type), Attempt: attempt,
+		Exit: exitCode, Duration: finished.Sub(started), Output: tailChars(output, stepOutputChars),
+	}
+	if err := runtime.worker.RunLog.Write(event); err != nil {
+		runtime.logger.Printf("warning: record step finish for %q: %v", path, err)
+	}
+	if usage == nil {
+		return
+	}
+	usageEvent := runlog.Event{Type: runlog.EventUsage, ID: runtime.runID, Time: finished, Path: path, Usage: usage}
+	if err := runtime.worker.RunLog.Write(usageEvent); err != nil {
+		runtime.logger.Printf("warning: record usage for %q: %v", path, err)
+	}
+}
+
+const stepOutputChars = 4096
+
+func tailChars(text string, limit int) string {
+	if limit <= 0 || len(text) <= limit {
+		return text
+	}
+	return text[len(text)-limit:]
 }
 
 func (runtime *nodeRunner) recordFocus(ctx context.Context, node workflow.Node, before, stdout string) error {

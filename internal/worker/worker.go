@@ -17,6 +17,7 @@ import (
 
 	"github.com/paipaipai666/issue-autosync/internal/agent"
 	"github.com/paipaipai666/issue-autosync/internal/config"
+	"github.com/paipaipai666/issue-autosync/internal/effective"
 	"github.com/paipaipai666/issue-autosync/internal/execx"
 	"github.com/paipaipai666/issue-autosync/internal/gh"
 	"github.com/paipaipai666/issue-autosync/internal/lock"
@@ -24,6 +25,7 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/metadata"
 	"github.com/paipaipai666/issue-autosync/internal/notify"
 	"github.com/paipaipai666/issue-autosync/internal/prompt"
+	"github.com/paipaipai666/issue-autosync/internal/runlog"
 	"github.com/paipaipai666/issue-autosync/internal/sandbox"
 	"github.com/paipaipai666/issue-autosync/internal/tasklog"
 	"github.com/paipaipai666/issue-autosync/internal/version"
@@ -94,6 +96,8 @@ type Worker struct {
 	VerifyRunner func(ctx context.Context, script string, options execx.Options) (execx.Result, error)
 	Notifier     notify.Sender
 	Now          func() time.Time
+	RunLog       *runlog.Writer
+	Live         *runlog.Live
 }
 
 // New constructs a Worker wired to real gh, git worktree, and agent runners.
@@ -108,7 +112,7 @@ func New(cfg config.Config) (*Worker, error) {
 	if !cfg.DryRun {
 		notifier = notify.New(cfg.Notify, logger)
 	}
-	return &Worker{
+	instance := &Worker{
 		Config: cfg,
 		GH:     baseGH,
 		GHForRepo: func(repo string) RepoGitHub {
@@ -121,7 +125,17 @@ func New(cfg config.Config) (*Worker, error) {
 		},
 		Notifier: notifier,
 		Now:      time.Now,
-	}, nil
+	}
+	if strings.TrimSpace(cfg.LogDir) != "" {
+		writer, writeErr := runlog.NewWriter(filepath.Join(cfg.LogDir, "runs"), time.Now)
+		if writeErr != nil {
+			logger.Printf("warning: run history disabled: %v", writeErr)
+		} else {
+			instance.RunLog = writer
+		}
+		instance.Live = runlog.NewLive()
+	}
+	return instance, nil
 }
 
 // AcquireHostLock acquires the exclusive host-level lock preventing overlapping worker processes.
@@ -152,6 +166,11 @@ func (worker *Worker) Run(ctx context.Context) error {
 func (worker *Worker) RunSweepUnlocked(ctx context.Context) error {
 	if _, cleanErr := logging.CleanupOldLogs(worker.Config.LogDir, worker.Config.LogRetentionDays, worker.now()); cleanErr != nil {
 		log.Printf("warning: cleanup old logs: %v", cleanErr)
+	}
+	if worker.Config.LogDir != "" {
+		if _, cleanErr := runlog.Cleanup(filepath.Join(worker.Config.LogDir, "runs"), worker.Config.Panel.RunRetentionDays, worker.now()); cleanErr != nil {
+			log.Printf("warning: cleanup run history: %v", cleanErr)
+		}
 	}
 
 	repos := worker.Config.EffectiveRepos()
@@ -514,6 +533,9 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Running}, []string{target.Labels.NeedsHuman}, logger)
 	}
 
+	run := worker.startRun(target, issue, profileName, string(risk), branch, logger.Path(), logger)
+	defer run.Finish()
+
 	var progress *progressTracker
 	if worker.Config.ShouldPostProgress() {
 		stageNames := buildProgressStages(profile)
@@ -617,15 +639,12 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		profileName: profileName, profile: profile, opts: promptOpts, wtDir: wtDir,
 		agentEnv: agentEnv, decisionPath: decisionPath, implTimeout: implTimeout,
 		reviewTimeout: reviewTimeout, taskLogTimeout: taskLogTimeout, progress: progress,
-		logger: logger, meta: &meta, answer: answer,
+		logger: logger, meta: &meta, answer: answer, runID: run.ID(),
 		taskReport: func() (tasklog.Report, error) {
 			return tasklog.Aggregate(filepath.Join(worker.Config.LogDir, "task-logs"), 20)
 		},
 	}
-	nodes := profile.Nodes
-	if len(nodes) == 0 {
-		nodes = builtinNodes(profile)
-	}
+	nodes := effective.Nodes(profile)
 	executor := workflow.NewExecutor(nodes, runtimeNode)
 	if resume {
 		executor.ResumeSession = meta.Session
@@ -635,6 +654,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "自动化流程执行失败。", execErr, logger)
 	}
 	if execResult.Paused {
+		run.Done(runlog.StatusNeedsHuman, execResult.Pending)
 		meta.Pending = execResult.Pending
 		body := metadata.UpsertIssueMetadata(issue.Body, meta)
 		if err := ghClient.EditIssueBody(ctx, issue.Number, body); err != nil {
@@ -673,6 +693,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		worker.comment(ctx, ghClient, issue.Number, "## 🔍 自动排查结论\n\n"+strings.TrimSpace(string(reportBytes)), logger)
 		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Done}, []string{target.Labels.Running}, logger)
 		progress.Finish(ctx, "done", "已发布排查结论")
+		run.Done(runlog.StatusDone, "")
 		if cleanupErr := worker.Workspace.CleanupWorktree(ctx, target, issue.Number); cleanupErr != nil {
 			logger.Printf("warning: cleanup worktree for %s issue #%d: %v", target.Repo, issue.Number, cleanupErr)
 		}
@@ -697,6 +718,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		worker.comment(ctx, ghClient, issue.Number, "自动流程已完成，按 workflow 的 `outcome: none` 不创建 PR。", logger)
 		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Done}, []string{target.Labels.Running}, logger)
 		progress.Finish(ctx, "done", "流程完成，未创建 PR")
+		run.Done(runlog.StatusDone, "")
 		_ = worker.Workspace.CleanupWorktree(ctx, target, issue.Number)
 		worker.emitNotification(ctx, notify.Event{
 			Type:        notify.EventDone,
@@ -721,6 +743,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		worker.comment(ctx, ghClient, issue.Number, "Agent 完成，但没有产生任何修改。", logger)
 		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Done}, []string{target.Labels.Running}, logger)
 		progress.Finish(ctx, "done", "未产生文件变更")
+		run.Done(runlog.StatusDone, "")
 		_ = worker.Workspace.CleanupWorktree(ctx, target, issue.Number)
 		worker.emitNotification(ctx, notify.Event{
 			Type:        notify.EventDone,
@@ -773,6 +796,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 			if paused, pauseErr := worker.handleDecisionIfPresent(ctx, target, ghClient, issue, profileName, progress, decisionPath, logger); pauseErr != nil {
 				return pauseErr
 			} else if paused {
+				run.Done(runlog.StatusNeedsHuman, "")
 				return nil
 			}
 			if repairResult.ExitCode != 0 {
@@ -812,6 +836,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		worker.comment(ctx, ghClient, issue.Number, fmt.Sprintf("草稿 PR 已创建，但远端检查结果为 %s。请人工确认后再合并。", ciState), logger)
 		worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.NeedsHuman}, []string{target.Labels.Running, target.Labels.Done}, logger)
 		progress.Finish(ctx, "needs-human", fmt.Sprintf("远端检查结果 %s，需要人工确认", ciState))
+		run.Done(runlog.StatusNeedsHuman, "")
 		if cleanupErr := worker.Workspace.CleanupWorktree(ctx, target, issue.Number); cleanupErr != nil {
 			logger.Printf("warning: cleanup worktree for %s issue #%d: %v", target.Repo, issue.Number, cleanupErr)
 		}
@@ -819,6 +844,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 	}
 	worker.labels(ctx, ghClient, issue.Number, []string{target.Labels.Done}, []string{target.Labels.Running}, logger)
 	progress.Finish(ctx, "done", fmt.Sprintf("已创建草稿 PR: %s", pr.URL))
+	run.Done(runlog.StatusDone, "")
 	if cleanupErr := worker.Workspace.CleanupWorktree(ctx, target, issue.Number); cleanupErr != nil {
 		logger.Printf("warning: cleanup worktree for %s issue #%d: %v", target.Repo, issue.Number, cleanupErr)
 	}

@@ -20,9 +20,9 @@ type NodeOutcome struct {
 }
 
 type Runtime interface {
-	Agent(ctx context.Context, node Node, session string, attempt int) (NodeOutcome, error)
-	Commands(ctx context.Context, node Node, attempt int) (NodeOutcome, error)
-	Ask(ctx context.Context, node Node) (bool, error)
+	Agent(ctx context.Context, node Node, path string, session string, attempt int) (NodeOutcome, error)
+	Commands(ctx context.Context, node Node, path string, attempt int) (NodeOutcome, error)
+	Ask(ctx context.Context, node Node, path string) (bool, error)
 	Digest() string
 }
 
@@ -109,7 +109,7 @@ func (e *Executor) runNode(ctx context.Context, node Node, path string) error {
 	case NodeRun:
 		return e.runCommands(ctx, node, path)
 	case NodeApproval:
-		paused, err := e.runtime.Ask(ctx, node)
+		paused, err := e.runtime.Ask(ctx, node, path)
 		if err != nil {
 			return err
 		}
@@ -123,7 +123,7 @@ func (e *Executor) runNode(ctx context.Context, node Node, path string) error {
 }
 
 func (e *Executor) runAgent(ctx context.Context, node Node, path string) error {
-	outcome, err := e.runtime.Agent(ctx, node, e.session(node.Session), e.state.iteration)
+	outcome, err := e.runtime.Agent(ctx, node, path, e.session(node.Session), e.state.iteration)
 	if err != nil {
 		return nodeFailure(node, path, err)
 	}
@@ -142,7 +142,7 @@ func (e *Executor) runAgent(ctx context.Context, node Node, path string) error {
 }
 
 func (e *Executor) runCommands(ctx context.Context, node Node, path string) error {
-	outcome, err := e.runtime.Commands(ctx, node, e.state.iteration)
+	outcome, err := e.runtime.Commands(ctx, node, path, e.state.iteration)
 	if err != nil {
 		return nodeFailure(node, path, err)
 	}
@@ -239,7 +239,7 @@ func (e *Executor) exhaust(ctx context.Context, node Node, path string) (bool, e
 	}
 	if len(exhausted.Run) > 0 {
 		rollback := Node{ID: node.ID + "-rollback", Type: NodeRun, Run: exhausted.Run}
-		if _, err := e.runtime.Commands(ctx, rollback, e.state.iteration); err != nil {
+		if _, err := e.runtime.Commands(ctx, rollback, path+"[rollback]", e.state.iteration); err != nil {
 			return false, err
 		}
 	}
@@ -249,7 +249,7 @@ func (e *Executor) exhaust(ctx context.Context, node Node, path string) (bool, e
 	case ExhaustFail:
 		return false, fmt.Errorf("%w: node %q", ErrExhausted, node.ID)
 	case ExhaustPause, ExhaustRetry:
-		paused, err := e.runtime.Ask(ctx, Node{ID: path, Type: NodeApproval, Question: exhausted.Question})
+		paused, err := e.runtime.Ask(ctx, Node{ID: path, Type: NodeApproval, Question: exhausted.Question}, path)
 		if err != nil {
 			return false, err
 		}

@@ -10,7 +10,7 @@ import (
 func TestArgs(t *testing.T) {
 	runner := New(config.Config{PiArgs: []string{"--model", "test-model"}})
 	got := runner.args("do the work")
-	want := []string{"--print", "--no-session", "--approve", "--model", "test-model", "do the work"}
+	want := []string{"--print", "--no-session", "--approve", "--mode", "json", "--model", "test-model", "do the work"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("args() = %#v, want %#v", got, want)
 	}

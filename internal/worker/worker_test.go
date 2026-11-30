@@ -17,6 +17,7 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/execx"
 	"github.com/paipaipai666/issue-autosync/internal/gh"
 	"github.com/paipaipai666/issue-autosync/internal/notify"
+	"github.com/paipaipai666/issue-autosync/internal/runlog"
 	wslease "github.com/paipaipai666/issue-autosync/internal/workspace"
 )
 
