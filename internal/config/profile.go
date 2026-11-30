@@ -38,6 +38,7 @@ type ProfileConfig struct {
 	Outcome                  workflow.Outcome
 	Nodes                    []workflow.Node
 	PollCI                   *bool
+	AllowMajor               *bool
 	CloseIssueOnMerge        *bool
 	AllowPRFeedback          *bool
 	Agent                    string
@@ -67,6 +68,15 @@ func (p ProfileConfig) ShouldPollCI() bool {
 		return p.Mode != ProfileModeInvestigate
 	}
 	return *p.PollCI
+}
+
+// ShouldAllowMajor reports whether a major task may start without an approval node.
+// The gate is the pull request, not a pause before the work: the worker never merges.
+func (p ProfileConfig) ShouldAllowMajor() bool {
+	if p.AllowMajor == nil {
+		return false
+	}
+	return *p.AllowMajor
 }
 
 // ShouldCloseIssueOnMerge reports whether draft PR bodies should include "Closes #<N>".
@@ -186,6 +196,60 @@ func BuiltinProfiles() map[string]ProfileConfig {
 				{ID: "confirm", Type: workflow.NodeApproval, Question: "DSH 升级会改变运行时 API，确认可以开 PR 吗？"},
 			},
 		},
+		"release-sync": {
+			Mode:         ProfileModeGeneral,
+			BranchPrefix: "auto/release-",
+			ReadFiles: []string{
+				"docs/fork/RELEASE.md",
+				"docs/fork/VERIFY.md",
+				"docs/fork/FEATURE-MAP.md",
+				"docs/fork/BREAKING-CHECKLIST.md",
+				"docs/fork/GATES.md",
+				"REVIEW.md",
+				"AGENTS.md",
+			},
+			Instructions: []string{
+				"1. Follow docs/fork/RELEASE.md. The DSH baseline follows the rc channel only: an alpha version in engines.dsh, the catalog, the CI install line, or the audit baseline is a failure, not a shortcut.",
+				"2. Read the upstream release notes and the tag's diff against docs/fork/upstream-base.json. The pull request body names the upstream tag and commit.",
+				"3. Adopt the release's layout and toolchain, regenerate the port, then re-attach the fork-only layers: the runtime/ scripts, the fork tools in src/, and the scripts/ gates.",
+				"4. Keep engines.dsh, the catalog, the CI install version, and the audit baseline on one rc version; node scripts/check-dsh-pins.mjs must pass.",
+				"5. Update docs/fork/upstream-base.json with the release, the pstack version, and the dsh rc version.",
+				"6. Run node scripts/release-gate.mjs --target <tag>. If it says hold, write .dsh-decision.json naming the missing rc release instead of producing a partial branch.",
+				"7. Run pnpm run vps:check (not vp check) and node scripts/check-breaking.mjs --base origin/fork/main, and confirm every item it names.",
+				"8. Do not modify the checks that judge this change. If the release needs a CI node pin or any scripts/ or .github/ change, list each file in the pull request body so the maintainer can attach gate-approved.",
+				"9. Self-review against REVIEW.md before finishing: fix every Important finding, cap Nits at five, and never restate a finding already fixed.",
+			},
+			ReviewInstructions: []string{
+				"Read REVIEW.md from the base branch (git show origin/fork/main:REVIEW.md) and apply it.",
+				"Verify docs/fork/upstream-base.json names the target release and agrees with the pins in the repository.",
+				"Reject any DSH alpha version in engines.dsh, the catalog, the CI install line, or the audit baseline: the baseline follows rc only.",
+				"Check that the fork-only layers are re-attached on the new upstream structure: the runtime/ scripts, the src/ tools, and the scripts/ gates still run.",
+				"Audit the recorded evidence: a changed file that no recorded command exercises is an unverified change.",
+			},
+			VerifyCommands:    []string{"pnpm run vps:check"},
+			ForbiddenPaths:    []string{".github/workflows/release.yml"},
+			MaxFileSizeBytes:  defaultMaxFileSizeBytes,
+			RunReview:         boolPtr(false),
+			RunTaskLog:        boolPtr(false),
+			CloseIssueOnMerge: boolPtr(false),
+			Outcome:           workflow.OutcomeDraftPR,
+			AllowMajor:        boolPtr(true),
+			ImplTimeout:       4 * time.Hour,
+			Nodes: []workflow.Node{
+				{ID: "implement", Type: workflow.NodeAgent, Preset: workflow.PresetInitial},
+				{ID: "fix", Type: workflow.NodeLoop, Max: 3, Until: workflow.UntilGatePassed, OnExhausted: &workflow.Exhausted{
+					Then:     workflow.ExhaustPause,
+					Question: "上游 release 的验证门禁三轮没过，要人工看方向吗？",
+				}, Nodes: []workflow.Node{
+					{ID: "repair", Type: workflow.NodeAgent, Preset: workflow.PresetVerifyFix, When: workflow.GuardGateFailed, Session: workflow.SessionPrevious},
+					{ID: "gate", Type: workflow.NodeRun, Run: []string{"pnpm run vps:check"}, Evidence: true, OnFailure: workflow.FailureContinue},
+				}},
+				{ID: "review-runtime", Type: workflow.NodeAgent, Preset: workflow.PresetReview, Focus: "runtime"},
+				{ID: "review-port", Type: workflow.NodeAgent, Preset: workflow.PresetReview, Focus: "port"},
+				{ID: "review-evidence", Type: workflow.NodeAgent, Preset: workflow.PresetReview, Focus: "evidence"},
+				{ID: "apply-review", Type: workflow.NodeAgent, Preset: workflow.PresetApplyReview, Session: workflow.SessionResume},
+			},
+		},
 		"investigate": {
 			Mode:              ProfileModeInvestigate,
 			BranchPrefix:      "auto/investigate-",
@@ -222,6 +286,10 @@ func cloneProfile(p ProfileConfig) ProfileConfig {
 	if p.AllowPRFeedback != nil {
 		out.AllowPRFeedback = boolPtr(*p.AllowPRFeedback)
 	}
+	out.AllowMajor = nil
+	if p.AllowMajor != nil {
+		out.AllowMajor = boolPtr(*p.AllowMajor)
+	}
 	return out
 }
 
@@ -253,6 +321,9 @@ func normalizeProfile(name string, p ProfileConfig) (ProfileConfig, error) {
 	}
 	if p.ReviewTimeout < 0 {
 		return ProfileConfig{}, fmt.Errorf("profile %q has negative review_timeout", name)
+	}
+	if p.ShouldAllowMajor() && len(p.VerifyCommands) == 0 && !workflow.HasEvidenceRun(p.Nodes) {
+		return ProfileConfig{}, fmt.Errorf("profile %q allows unattended major tasks without a verification gate; add verify_commands or an evidence run", name)
 	}
 	return p, nil
 }

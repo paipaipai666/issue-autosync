@@ -122,6 +122,7 @@
       "routes": [
         { "label": "pstack-update", "profile": "pstack-sync" },
         { "label": "dsh-upgrade", "profile": "dsh-upgrade" },
+        { "label": "upstream-release", "profile": "release-sync" },
         { "label": "agent-task", "profile": "general" },
         { "label": "investigate", "profile": "investigate" }
       ]

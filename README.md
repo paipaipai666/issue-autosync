@@ -31,6 +31,7 @@ When spawning any coding agent, the worker strips host GitHub/SSH credentials (`
 - **`pstack-sync` (built-in, `version-sync` mode)**: watches `pstack-update` issues containing `<!-- dsh-task {"current":"...","latest":"...","commit":"..."} -->` metadata, checks out the target commit in `upstream/cursor-plugins`, automatically installs workspace dependencies offline-first when `pnpm-lock.yaml` is present without `node_modules`, includes an upstream commit log summary in the Draft PR body, and executes the port procedure.
 - **`investigate` (built-in, read-only mode)**: analyzes bug reports, questions, or performance regressions in an isolated worktree without creating commits, pushing branches, or opening PRs. The agent writes its findings to `.dsh-report.md`, and the worker posts the formatted analysis back to the GitHub issue.
 - **`dsh-upgrade` (built-in)**: the shape a DSH release bump needs — implement, a self-healing `pnpm run vps:check` gate, the three narrow reviewers, and an `approval` node before the draft PR. Route it from a `dsh-upgrade` label; include the `dsh-task` metadata block in the issue so the risk tier comes from the version delta rather than a guess.
+- **`release-sync` (built-in)**: an unattended upstream release. It starts a `major` task **without** an approval node because the profile sets `allow_major`, which the loader accepts only with a verification gate. It implements the release on one branch, runs a three-round `vps:check` loop, sends the diff to the three narrow reviewers, and opens a draft PR. Merge, `npm publish`, and the GitHub release stay human. Its instructions follow `docs/fork/RELEASE.md` in the target repository.
 
 See [configs/issue-autosync.example.jsonc](configs/issue-autosync.example.jsonc) for a full multi-repo server configuration.
 
@@ -128,13 +129,15 @@ The engine enforces the split, not the prompt: a focus node's tree digest must b
 
 Every task carries a tier: `patch`, `minor`, or `major`. An explicit `risk:patch` / `risk:minor` / `risk:major` label wins (the highest one wins when several are present); otherwise the tier comes from the `dsh-task` metadata's `current` → `latest` delta; a task with neither is a `patch`. A prerelease step such as `0.2.2-rc.5` → `0.2.2-rc.6` is a patch, a different minor component is a minor, and a different major component is a major.
 
-The tier decides whether a human stands between the work and the branch. A `major` task is refused **before the agent starts** unless its workflow declares an `approval` node:
+The tier decides whether a human stands between the work and the branch. A `major` task is refused **before the agent starts** unless its workflow declares an `approval` node or its profile sets `allow_major: true`:
 
 ```
 risk: major needs a workflow with an approval node; profile "general" has none
 ```
 
 The refusal is deliberate rather than a pause: a profile that cannot stop for a human is a configuration mistake, and a task paused for an approval the workflow never declared has nowhere to resume. Route those issues at a profile that has one — `dsh-upgrade` is the built-in example — or add the node yourself:
+
+An unattended `major` run needs `allow_major: true` plus a real verification gate. The loader rejects `allow_major` when the profile has neither `verify_commands` nor an `evidence: true` run, so "no human" can never also mean "no checks". The approval then is the draft pull request itself: the worker never merges, so a person still decides before anything lands. `release-sync` uses this shape.
 
 ```jsonc
 { "id": "confirm", "type": "approval", "question": "确认可以开 PR 吗？" }

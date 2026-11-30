@@ -190,6 +190,31 @@ func TestGateOffSkipsTheMajorCheck(t *testing.T) {
 	}
 }
 
+func TestMajorRiskRunsWhenTheProfileAllowsAnUnattendedStart(t *testing.T) {
+	allow := true
+	profile := config.ProfileConfig{
+		Mode:           config.ProfileModeGeneral,
+		Outcome:        workflow.OutcomeDraftPR,
+		AllowMajor:     &allow,
+		VerifyCommands: []string{"echo ok"},
+		Nodes: []workflow.Node{
+			{ID: "implement", Type: workflow.NodeAgent, Preset: workflow.PresetInitial},
+			{ID: "gate", Type: workflow.NodeRun, Run: []string{"echo ok"}, Evidence: true},
+		},
+	}
+	fakeGH, ag := runRiskyTask(t, profile, gh.Issue{Number: 97, Title: "上游换代", Body: "go", Labels: labels("agent-task", "risk:major")})
+
+	if len(ag.calls) != 1 {
+		t.Fatalf("agent calls = %d, want the run to start without an approval node", len(ag.calls))
+	}
+	if gh.HasLabel(fakeGH.issues[97], "auto-sync-failed") {
+		t.Fatalf("allow_major must not fail the task, labels = %+v", fakeGH.issues[97].Labels)
+	}
+	if len(fakeGH.prs) != 1 {
+		t.Fatalf("expected the draft PR to be the approval gate, got %+v", fakeGH.prs)
+	}
+}
+
 func TestThePullRequestStatesTheRisk(t *testing.T) {
 	profile := config.ProfileConfig{
 		Mode:    config.ProfileModeGeneral,
