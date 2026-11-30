@@ -348,14 +348,16 @@ The panel listens on the same address as `serve` (`/panel`). It is read-only: no
 
 | Route | Shows |
 | --- | --- |
-| `/panel/` | queue depth, active workers, uptime, today's token total, live runs, recent runs, recent failures (auto-refreshes every 3s) |
+| `/panel/` | queue depth, active workers, uptime, today's token total, a 14-day token chart, the status split, live runs, recent runs, recent failures (figures and live rows poll every 3s) |
 | `/panel/runs` | run history with repo/status filters |
 | `/panel/runs/<id>` | step timeline (path, type, attempt, duration, exit code, token usage, output tail), run log tail, latest task log, findings |
 | `/panel/workflows` | every configured repo route and the workflow it will run |
-| `/panel/workflows/<owner>/<repo>/<profile>` | the workflow's node graph: kinds, guards, loop bounds, session reuse, approval points, plus its recent runs |
+| `/panel/workflows/<owner>/<repo>/<profile>` | the workflow's node graph (kinds, guards, loop bounds, session reuse, approval points), average step duration per node, plus its recent runs |
 | `/panel/api/overview`, `/panel/api/runs`, `/panel/api/runs/<id>`, `/panel/api/workflows`, `/panel/api/log?run=<id>` | the same data as JSON |
 
-Run history is written to `log_dir/runs/YYYY-MM-DD.jsonl`, one event per line (`run_started`, `step_started`, `step_finished`, `usage`, `run_finished`), mode `0600`, pruned by `panel.run_retention_days`. A run without a `run_finished` event shows as `interrupted`. Token usage appears only when the agent CLI reports it: the `pi` adapter now runs with `--mode json` and sums each assistant message's `usage`; the `dsh` adapter reads the last usage block in its JSONL stream and shows `—` when the event carries none.
+Run history is written to `log_dir/runs/YYYY-MM-DD.jsonl`, one event per line (`run_started`, `step_started`, `step_finished`, `usage`, `run_finished`), mode `0600`, pruned by `panel.run_retention_days`. A run without a `run_finished` event shows as `interrupted`. Charts are server-rendered SVG, so the panel needs no browser library and works offline.
+
+Token usage appears only when the agent CLI reports it. `pi` runs with `--mode json`, and the adapter sums the `usage` of each completed assistant message. `dsh` 0.2.2 emits usage on its `status` / `step_end` events (`{"inputTokens":342,"outputTokens":129,"totalTokens":102615,"cacheReadTokens":102144}`), where `totalTokens` is the cumulative total; the adapter reads the last one and shows `—` when no usage event appears. `dsh` reports no cost, so the panel leaves cost empty.
 
 **Exposure.** The default listen address is `127.0.0.1:8080`, so reach the panel through an SSH tunnel or Tailscale, not by opening the port. Login is rate-limited to 5 failures per 5 minutes per address, and the session cookie is HMAC-signed with `AUTOSYNC_PANEL_SECRET` (12h fixed lifetime, `HttpOnly`, `SameSite=Lax`). Logs are shown **unredacted**: they contain prompts, commands, and diffs. Rotate the secret to invalidate all sessions; changing the password hash requires a restart.
 
