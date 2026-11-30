@@ -85,25 +85,40 @@ func (runner *Runner) SessionID(output string) string {
 }
 
 type usageFields struct {
-	Input       int `json:"input"`
-	Output      int `json:"output"`
-	CacheRead   int `json:"cacheRead"`
-	CacheWrite  int `json:"cacheWrite"`
-	TotalTokens int `json:"totalTokens"`
-	Cost        struct {
+	Input            int `json:"input"`
+	InputTokens      int `json:"inputTokens"`
+	Output           int `json:"output"`
+	OutputTokens     int `json:"outputTokens"`
+	CacheRead        int `json:"cacheRead"`
+	CacheReadTokens  int `json:"cacheReadTokens"`
+	CacheWrite       int `json:"cacheWrite"`
+	CacheWriteTokens int `json:"cacheWriteTokens"`
+	TotalTokens      int `json:"totalTokens"`
+	Total            int `json:"total"`
+	Cost             struct {
 		Total float64 `json:"total"`
 	} `json:"cost"`
 }
 
+func pickInt(primary, alias int) int {
+	if primary != 0 {
+		return primary
+	}
+	return alias
+}
+
 func (fields usageFields) usage() runlog.Usage {
-	total := fields.TotalTokens
+	total := pickInt(fields.TotalTokens, fields.Total)
+	input := pickInt(fields.Input, fields.InputTokens)
+	output := pickInt(fields.Output, fields.OutputTokens)
 	if total == 0 {
-		total = fields.Input + fields.Output
+		total = input + output
 	}
 	return runlog.Usage{
-		Input: fields.Input, Output: fields.Output,
-		CacheRead: fields.CacheRead, CacheWrite: fields.CacheWrite,
-		Total: total, CostUSD: fields.Cost.Total,
+		Input: input, Output: output,
+		CacheRead:  pickInt(fields.CacheRead, fields.CacheReadTokens),
+		CacheWrite: pickInt(fields.CacheWrite, fields.CacheWriteTokens),
+		Total:      total, CostUSD: fields.Cost.Total,
 	}
 }
 

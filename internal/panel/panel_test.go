@@ -130,6 +130,11 @@ func TestPanelLoginSetsSessionAndLimitsAttempts(t *testing.T) {
 	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "队列") {
 		t.Fatalf("overview status = %d, body = %s", page.Code, page.Body.String())
 	}
+	for _, want := range []string{"每日 token", "状态分布", `class="chart"`, `class="bar today"`} {
+		if !strings.Contains(page.Body.String(), want) {
+			t.Fatalf("overview missing %q", want)
+		}
+	}
 
 	for range 3 {
 		f.do(t, http.MethodPost, "/panel/login", url.Values{"user": {"ops"}, "password": {"wrong"}}, false)
@@ -204,10 +209,14 @@ func TestPanelWorkflowGraphShowsNodesAndGuards(t *testing.T) {
 		t.Fatalf("status = %d", page.Code)
 	}
 	body := page.Body.String()
-	for _, want := range []string{"<svg", "implement", "regate", "tree_changed", "最多 2 次"} {
+	for _, want := range []string{"<svg", "implement", "regate", "tree_changed", "最多 2 次", "节点耗时"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("workflow page missing %q", want)
 		}
+	}
+	general := f.do(t, http.MethodGet, "/panel/workflows/acme/widget/general", nil, true)
+	if !strings.Contains(general.Body.String(), "bar-row") {
+		t.Fatal("workflow page has no node duration bars for a profile with runs")
 	}
 	investigate := f.do(t, http.MethodGet, "/panel/workflows/acme/widget/investigate", nil, true)
 	if !strings.Contains(investigate.Body.String(), "investigate") {

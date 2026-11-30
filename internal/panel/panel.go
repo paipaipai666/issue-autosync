@@ -233,7 +233,7 @@ func (p *Panel) handleWorkflow(w http.ResponseWriter, r *http.Request) {
 	}
 	p.render(w, http.StatusOK, "workflow", map[string]any{
 		"User": p.auth.user, "Active": "workflows", "View": view, "SVG": workflowSVG(view.Nodes),
-		"Runs": p.runJSONList(filtered),
+		"Runs": p.runJSONList(filtered), "NodeBars": nodeDurations(filtered, repo, profile),
 	})
 }
 
@@ -507,9 +507,17 @@ func (p *Panel) overviewData(runs []*runlog.Run) overviewJSON {
 	if len(runs) < limit {
 		limit = len(runs)
 	}
+	chartDays := 14
+	shares := statusShares(runs)
+	totalRuns := 0
+	for _, share := range shares {
+		totalRuns += share.Count
+	}
 	return overviewJSON{
 		Stats: stats, Live: p.liveRuns(), Recent: p.runJSONList(runs[:limit]),
 		Failures: failures, TodayTokens: todayTokens, HasTokens: hasTokens,
+		ChartDays: chartDays, TokenChart: tokenChartSVG(dailyTokens(runs, p.now().UTC(), chartDays)),
+		StatusShares: shares, StatusTotal: totalRuns,
 	}
 }
 

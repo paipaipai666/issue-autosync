@@ -101,14 +101,18 @@ type fileText struct {
 }
 
 type overviewJSON struct {
-	User        string           `json:"-"`
-	Active      string           `json:"-"`
-	Stats       Stats            `json:"stats"`
-	Live        []runlog.LiveRun `json:"live"`
-	Recent      []runJSON        `json:"recent"`
-	Failures    []runJSON        `json:"failures"`
-	TodayTokens tokenJSON        `json:"today_tokens"`
-	HasTokens   bool             `json:"has_tokens"`
+	User         string           `json:"-"`
+	Active       string           `json:"-"`
+	Stats        Stats            `json:"stats"`
+	Live         []runlog.LiveRun `json:"live"`
+	Recent       []runJSON        `json:"recent"`
+	Failures     []runJSON        `json:"failures"`
+	TodayTokens  tokenJSON        `json:"today_tokens"`
+	HasTokens    bool             `json:"has_tokens"`
+	ChartDays    int              `json:"-"`
+	TokenChart   template.HTML    `json:"-"`
+	StatusShares []statusShare    `json:"-"`
+	StatusTotal  int              `json:"-"`
 }
 
 func (p *Panel) runJSON(run *runlog.Run) runJSON {
@@ -516,6 +520,39 @@ pre{margin:0;background:var(--field);border:1px solid var(--line);border-radius:
 
 .health{display:flex;align-items:center;gap:8px;font:400 12px/1 var(--mono);color:var(--muted)}
 
+.charts{display:grid;grid-template-columns:minmax(0,2fr) minmax(240px,1fr);gap:24px;align-items:start;margin-top:24px}
+.panel{border:1px solid var(--line);border-radius:12px;background:var(--card);padding:20px;min-width:0}
+.panel-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px}
+.panel-title{font-size:13px;color:var(--text2)}
+.panel-meta{font:400 12px/1 var(--mono);color:var(--muted)}
+.chart{display:block;width:100%;height:auto}
+.chart .grid{stroke:var(--line);stroke-width:1}
+.chart .bar{fill:#2b3341;transition:fill 140ms var(--ease)}
+.chart .bar:hover{fill:#39424f}
+.chart .bar.today{fill:var(--accent)}
+.chart text{fill:var(--muted);font:400 10px var(--mono)}
+.share-bar{display:flex;height:8px;border-radius:4px;overflow:hidden;background:var(--raised);margin:4px 0 16px}
+.share-bar .seg{display:block;height:100%}
+.share-bar .seg.st-done{background:var(--ok)}
+.share-bar .seg.st-failed{background:var(--bad)}
+.share-bar .seg.st-needs-human{background:var(--accent)}
+.share-bar .seg.st-interrupted{background:#4a5261}
+.share-list{display:flex;flex-direction:column;gap:10px}
+.share-row{display:grid;grid-template-columns:12px 1fr auto auto;gap:10px;align-items:center;font-size:13px}
+.share-row .count{font:400 12px/1 var(--mono);color:var(--text2);text-align:right;min-width:28px}
+.share-row .pct{font:400 12px/1 var(--mono);color:var(--muted);text-align:right;min-width:38px}
+.share-row .dot.st-done{background:var(--ok)}
+.share-row .dot.st-failed{background:var(--bad)}
+.share-row .dot.st-needs-human{background:var(--accent)}
+.share-row .dot.st-interrupted{background:#4a5261}
+.bars{display:flex;flex-direction:column;gap:12px}
+.bar-row{display:grid;grid-template-columns:minmax(96px,180px) minmax(0,1fr) auto;gap:12px;align-items:center;font-size:13px}
+.bar-row .label{font:400 12px/1.4 var(--mono);color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar-track{height:6px;background:var(--raised);border-radius:3px;overflow:hidden}
+.bar-fill{display:block;height:100%;background:#3a4353;border-radius:3px}
+.bar-row.slowest .bar-fill{background:var(--accent)}
+.bar-row .value{font:400 12px/1 var(--mono);color:var(--text2);white-space:nowrap}
+
 .auth{min-height:100vh;display:grid;place-items:center;padding:32px}
 .auth-card{width:100%;max-width:360px}
 .auth .brand{padding:0 0 28px;border-bottom:1px solid var(--line);margin-bottom:28px;font-size:16px}
@@ -552,6 +589,9 @@ main{padding:20px}
 .step{grid-template-columns:20px minmax(0,1fr);gap:12px}
 .step > :last-child{grid-column:2}
 .graph{padding:12px}
+.charts{grid-template-columns:1fr}
+.bar-row{grid-template-columns:minmax(80px,120px) minmax(0,1fr) auto}
+.panel{padding:16px}
 }
 {{end}}
 
@@ -606,6 +646,18 @@ main{padding:20px}
 <div class="fig"><span class="k">运行时长</span><span class="v" id="stat-uptime">{{seconds .Stats.Uptime}}</span></div>
 <div class="fig"><span class="k">今日 token</span><span class="v" id="stat-tokens">{{if .HasTokens}}{{num .TodayTokens.Total}}{{else}}—{{end}}</span></div>
 </section>
+<div class="charts">
+<section class="panel">
+<div class="panel-head"><span class="panel-title">每日 token</span><span class="panel-meta">近 {{.ChartDays}} 天</span></div>
+{{.TokenChart}}
+</section>
+<section class="panel">
+<div class="panel-head"><span class="panel-title">状态分布</span><span class="panel-meta">{{.StatusTotal}} 次运行</span></div>
+{{if .StatusShares}}<div class="share-bar">{{range .StatusShares}}<span class="seg st-{{.Status}}" style="width:{{.Percent}}%"></span>{{end}}</div>
+<div class="share-list">{{range .StatusShares}}<div class="share-row"><span class="dot st-{{.Status}}"></span><span>{{statusLabel .Status}}</span><span class="count">{{.Count}}</span><span class="pct">{{.Percent}}%</span></div>{{end}}</div>
+{{else}}<p class="empty">没有运行记录</p>{{end}}
+</section>
+</div>
 <h2>正在运行<span class="count" id="live-count">{{len .Live}}</span></h2>
 <div class="table-wrap"><table><thead><tr><th>仓库</th><th>Issue</th><th>Profile</th><th>当前步骤</th><th class="num">步数</th><th>开始</th></tr></thead>
 <tbody id="live-runs">{{if .Live}}{{range .Live}}<tr><td class="mono">{{.Repo}}</td><td class="mono">#{{.Issue}}</td><td class="mono">{{.Profile}}</td><td class="mono">{{.CurrentPath}}</td><td class="num">{{.Steps}}</td><td class="mono">{{ts .Started}}</td></tr>{{end}}{{else}}<tr class="empty-row"><td colspan="6">当前没有运行中的任务</td></tr>{{end}}</tbody></table></div>
@@ -706,6 +758,8 @@ main{padding:20px}
 </div>
 <div class="chips" style="margin:0"><span class="chip">{{len .View.Nodes}} 个节点</span><span class="chip">{{.View.RunCount}} 次运行</span></div></div>
 <div class="graph">{{.SVG}}</div>
+<h2>节点耗时<span class="count">最近 {{len .Runs}} 次运行</span></h2>
+{{if .NodeBars}}<section class="panel"><div class="bars">{{range .NodeBars}}<div class="bar-row {{if .Slowest}}slowest{{end}}"><span class="label">{{.Node}}</span><span class="bar-track"><span class="bar-fill" style="width:{{.Percent}}%"></span></span><span class="value">{{dur .AvgSeconds}} · ×{{.Count}}</span></div>{{end}}</div></section>{{else}}<p class="empty">还没有可统计的步骤耗时</p>{{end}}
 <h2>最近运行<span class="count">{{len .Runs}}</span></h2>
 {{if .Runs}}{{template "runtable" .Runs}}{{else}}<p class="empty">这个工作流还没有运行记录</p>{{end}}
 {{template "foot" .}}{{end}}`
