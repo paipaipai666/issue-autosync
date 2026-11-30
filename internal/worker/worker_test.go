@@ -1533,3 +1533,7 @@ func TestLeaseIsReleasedWhenTheTaskFails(t *testing.T) {
 		t.Fatalf("%d lease(s) survived a failed task, so another host waits for the deadline", held)
 	}
 }
+
+func (a *fakeAgent) Usage(output string) (runlog.Usage, bool) {
+	return runlog.Usage{}, false
+}

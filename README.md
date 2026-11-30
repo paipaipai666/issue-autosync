@@ -325,6 +325,40 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now issue-autosync-serve.service
 ```
 
+## Panel
+
+`issue-autosync serve` can also host a read-only web panel for runs, steps, token usage, and workflows. It is off unless `panel.enabled` is true and all three credentials are set.
+
+```bash
+# 1. Generate the password hash (type the password, press Enter, keep the printed line)
+issue-autosync panel-passwd
+
+# 2. Put the credentials in the 0600 env file the systemd unit already reads
+sudo tee -a /etc/issue-autosync.env >/dev/null <<'EOF'
+AUTOSYNC_PANEL_USER=ops
+AUTOSYNC_PANEL_PASSWORD_HASH=pbkdf2-sha256$600000$...$...
+AUTOSYNC_PANEL_SECRET=<32+ random bytes, e.g. openssl rand -hex 32>
+EOF
+
+# 3. Enable it in the JSONC config
+# "panel": { "enabled": true, "session_ttl": "12h", "run_retention_days": 30 }
+```
+
+The panel listens on the same address as `serve` (`/panel`). It is read-only: no route mutates labels, branches, or worktrees.
+
+| Route | Shows |
+| --- | --- |
+| `/panel/` | queue depth, active workers, uptime, today's token total, live runs, recent runs, recent failures (auto-refreshes every 3s) |
+| `/panel/runs` | run history with repo/status filters |
+| `/panel/runs/<id>` | step timeline (path, type, attempt, duration, exit code, token usage, output tail), run log tail, latest task log, findings |
+| `/panel/workflows` | every configured repo route and the workflow it will run |
+| `/panel/workflows/<owner>/<repo>/<profile>` | the workflow's node graph: kinds, guards, loop bounds, session reuse, approval points, plus its recent runs |
+| `/panel/api/overview`, `/panel/api/runs`, `/panel/api/runs/<id>`, `/panel/api/workflows`, `/panel/api/log?run=<id>` | the same data as JSON |
+
+Run history is written to `log_dir/runs/YYYY-MM-DD.jsonl`, one event per line (`run_started`, `step_started`, `step_finished`, `usage`, `run_finished`), mode `0600`, pruned by `panel.run_retention_days`. A run without a `run_finished` event shows as `interrupted`. Token usage appears only when the agent CLI reports it: the `pi` adapter now runs with `--mode json` and sums each assistant message's `usage`; the `dsh` adapter reads the last usage block in its JSONL stream and shows `—` when the event carries none.
+
+**Exposure.** The default listen address is `127.0.0.1:8080`, so reach the panel through an SSH tunnel or Tailscale, not by opening the port. Login is rate-limited to 5 failures per 5 minutes per address, and the session cookie is HMAC-signed with `AUTOSYNC_PANEL_SECRET` (12h fixed lifetime, `HttpOnly`, `SameSite=Lax`). Logs are shown **unredacted**: they contain prompts, commands, and diffs. Rotate the secret to invalidate all sessions; changing the password hash requires a restart.
+
 ## Requirements
 
 - Go 1.25 or newer to build.

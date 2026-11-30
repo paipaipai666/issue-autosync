@@ -215,3 +215,28 @@ func TestFailureStopsTheWorkflow(t *testing.T) {
 		t.Fatalf("workflow continued after a failure: %v", runtime.agentCalls)
 	}
 }
+
+func TestRuntimeReceivesNodePath(t *testing.T) {
+	runtime := &fakeRuntime{exitCodes: map[string]int{}, digest: "d1"}
+	nodes := []workflow.Node{
+		{ID: "implement", Type: workflow.NodeAgent},
+		{ID: "repair", Type: workflow.NodeLoop, Max: 1, Until: workflow.UntilGatePassed,
+			OnExhausted: &workflow.Exhausted{Then: workflow.ExhaustProceed},
+			Nodes: []workflow.Node{
+				{ID: "gate", Type: workflow.NodeRun, Run: []string{"go test ./..."}, Evidence: true, OnFailure: workflow.FailureContinue},
+			}},
+		{ID: "confirm", Type: workflow.NodeApproval, Question: "ok?"},
+	}
+	if _, err := workflow.NewExecutor(nodes, runtime).Run(context.Background()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if strings.Join(runtime.agentPaths, ",") != "implement" {
+		t.Fatalf("agent paths = %v", runtime.agentPaths)
+	}
+	if strings.Join(runtime.commandPaths, ",") != "repair/gate" {
+		t.Fatalf("command paths = %v", runtime.commandPaths)
+	}
+	if strings.Join(runtime.askPaths, ",") != "confirm" {
+		t.Fatalf("approval paths = %v", runtime.askPaths)
+	}
+}

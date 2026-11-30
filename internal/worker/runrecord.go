@@ -80,3 +80,8 @@ func (tracker *runTracker) ID() string {
 	}
 	return tracker.id
 }
+
+// LiveRuns exposes the in-process run registry to the serve panel.
+func (worker *Worker) LiveRuns() *runlog.Live {
+	return worker.Live
+}

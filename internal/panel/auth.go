@@ -229,3 +229,30 @@ func (a *Auth) mac(payload string) []byte {
 func (a *Auth) expiry() time.Time {
 	return a.now().Add(a.ttl)
 }
+
+// Authenticated reports whether the request carries a valid session cookie.
+func (a *Auth) Authenticated(r *http.Request) bool {
+	cookie, err := r.Cookie(cookieName)
+	if err != nil {
+		return false
+	}
+	return a.VerifyToken(cookie.Value)
+}
+
+// SetSession writes the signed session cookie.
+func (a *Auth) SetSession(w http.ResponseWriter, user string) {
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: a.Sign(user), Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Expires: a.expiry(), MaxAge: int(a.ttl.Seconds()),
+	})
+}
+
+// ClearSession expires the session cookie.
+func (a *Auth) ClearSession(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name: cookieName, Value: "", Path: "/",
+		HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Expires: time.Unix(0, 0), MaxAge: -1,
+	})
+}
