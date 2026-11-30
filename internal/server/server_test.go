@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -262,15 +261,26 @@ func TestServerRunStartupSweepAndShutdown(t *testing.T) {
 		t.Fatal("timed out waiting for queued task dispatch")
 	}
 
+	// The sweep loop starts after the worker loops, so a fast shutdown can
+	// cancel it before its first pass runs. Wait for that pass instead.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		runner.mu.Lock()
+		sweeps := runner.sweeps
+		runner.mu.Unlock()
+		if sweeps > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("expected at least 1 startup/periodic sweep, got %d", sweeps)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("Server.Run() returned error on graceful shutdown: %v", err)
-	}
-	runner.mu.Lock()
-	sweeps := runner.sweeps
-	runner.mu.Unlock()
-	if sweeps == 0 {
-		t.Fatal(fmt.Sprintf("expected at least 1 startup/periodic sweep, got %d", sweeps))
 	}
 }
 
