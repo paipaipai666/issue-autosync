@@ -1,6 +1,7 @@
 package prompt
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -89,6 +90,36 @@ func ParseFindings(text string) ([]Finding, bool) {
 		return nil, false
 	}
 	return readable, true
+}
+
+// ParseFindingsOutput reads findings from an agent reply that may be plain text
+// or JSONL. The DSH runner prints JSONL where "<" and ">" arrive as \u003c and
+// \u003e, so scanning the raw bytes alone can never find the block.
+func ParseFindingsOutput(stdout string) ([]Finding, bool) {
+	if findings, found := ParseFindings(stdout); found {
+		return findings, true
+	}
+	var texts []string
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var event struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			continue
+		}
+		if event.Text != "" {
+			texts = append(texts, event.Text)
+		}
+	}
+	if len(texts) == 0 {
+		return nil, false
+	}
+	return ParseFindings(strings.Join(texts, "\n"))
 }
 
 func (finding Finding) has(field string) bool {

@@ -136,6 +136,49 @@ func TestRenderFindingsSkipsEntriesWithoutAClaim(t *testing.T) {
 	}
 }
 
+func TestParseFindingsOutputReadsDshJSONL(t *testing.T) {
+	output := `{"type":"status","phase":"step_start"}
+{"type":"text","text":"\u003cfindings\u003e\n- severity: high\n  file: internal/x.go:12\n  claim: the export disappeared\n  proof: go build failed\n\u003c/findings\u003e"}
+{"type":"final","sessionId":"s-1","text":"\u003cfindings\u003e\n- severity: high\n  file: internal/x.go:12\n  claim: the export disappeared\n  proof: go build failed\n\u003c/findings\u003e"}`
+
+	findings, found := ParseFindingsOutput(output)
+	if !found {
+		t.Fatal("ParseFindingsOutput() found = false, want the escaped block to be read")
+	}
+	if len(findings) != 1 {
+		t.Fatalf("ParseFindingsOutput() = %d findings, want 1", len(findings))
+	}
+	if findings[0].Claim != "the export disappeared" {
+		t.Fatalf("claim = %q", findings[0].Claim)
+	}
+}
+
+func TestParseFindingsOutputReadsEscapedNone(t *testing.T) {
+	output := `{"type":"final","text":"\u003cfindings\u003enone\u003c/findings\u003e"}`
+	findings, found := ParseFindingsOutput(output)
+	if !found {
+		t.Fatal("ParseFindingsOutput() found = false, want an explicit none to count")
+	}
+	if len(findings) != 0 {
+		t.Fatalf("ParseFindingsOutput() = %d findings, want none", len(findings))
+	}
+}
+
+func TestParseFindingsOutputKeepsPlainText(t *testing.T) {
+	findings, found := ParseFindingsOutput(sampleFindings)
+	if !found || len(findings) != 2 {
+		t.Fatalf("ParseFindingsOutput() = %d findings, found = %v; want plain text still parsed", len(findings), found)
+	}
+}
+
+func TestParseFindingsOutputRejectsUnreadableJSONL(t *testing.T) {
+	output := `{"type":"text","text":"I reviewed it."}
+{"type":"final","text":"looks fine"}`
+	if _, found := ParseFindingsOutput(output); found {
+		t.Fatal("ParseFindingsOutput() found = true, want an unreadable reply to stay unreadable")
+	}
+}
+
 func TestBuildApplyReviewCarriesTheFindings(t *testing.T) {
 	text := BuildApplyReview(TaskPromptOptions{
 		Repo: "acme/backend", BaseBranch: "fork/main", IssueNumber: 7,
