@@ -540,6 +540,7 @@ type rawProfileConfig struct {
 	RunReview                *bool           `json:"run_review"`
 	RunTaskLog               *bool           `json:"run_task_log"`
 	PollCI                   *bool           `json:"poll_ci"`
+	AllowMajor               *bool           `json:"allow_major"`
 	Outcome                  string          `json:"outcome"`
 	Nodes                    json.RawMessage `json:"nodes"`
 	CloseIssueOnMerge        *bool           `json:"close_issue_on_merge"`
@@ -848,6 +849,9 @@ func overlayRawProfile(name string, base ProfileConfig, raw rawProfileConfig, ag
 	}
 	if raw.PollCI != nil {
 		out.PollCI = boolPtr(*raw.PollCI)
+	}
+	if raw.AllowMajor != nil {
+		out.AllowMajor = boolPtr(*raw.AllowMajor)
 	}
 	if len(raw.Nodes) > 0 {
 		nodes, decodeErr := workflow.Decode(raw.Nodes)

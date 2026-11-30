@@ -469,7 +469,10 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 
 	risk := taskRisk(issue, meta)
 	logger.Printf("%s issue #%d risk: %s", target.Repo, issue.Number, risk)
-	if risk == version.LevelMajor && !workflow.HasApproval(profile.Nodes) {
+	if risk == version.LevelMajor && profile.ShouldAllowMajor() && !workflow.HasApproval(profile.Nodes) {
+		logger.Printf("%s issue #%d is risk: major and profile %q allows an unattended start; the draft pull request is the approval gate", target.Repo, issue.Number, profileName)
+	}
+	if risk == version.LevelMajor && !workflow.HasApproval(profile.Nodes) && !profile.ShouldAllowMajor() {
 		gateMode := worker.Config.EffectiveGateMode()
 		if gateMode.Blocks() {
 			return worker.failTarget(ctx, target, ghClient, issue, pendingLabel, profileName, nil,
