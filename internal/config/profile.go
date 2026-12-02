@@ -155,6 +155,7 @@ func BuiltinProfiles() map[string]ProfileConfig {
 			},
 			Instructions: []string{
 				"1. Move every `@deepseek-ai/dsh…` version in pnpm-workspace.yaml together with `engines.dsh` and the CI install version; `node scripts/check-dsh-pins.mjs` must pass before anything else.",
+				"The DSH baseline follows the rc channel only. An alpha version in pnpm-workspace.yaml, engines.dsh, the CI install line, or the audit baseline is a failure, not a shortcut.",
 				"2. Run `pnpm install --ignore-scripts` and `pnpm run typecheck`, then fix the port. Pinning a version that hides the break is not an upgrade.",
 				"3. Refresh docs/fork/dsh-api-surface.json with `pnpm run dsh:surface` and explain every removed or reshaped export in the pull request body.",
 				"4. Run `node scripts/check-breaking.mjs --base origin/fork/main` and work through the items it names for this diff.",
@@ -165,6 +166,7 @@ func BuiltinProfiles() map[string]ProfileConfig {
 				"Treat a green typecheck as evidence about the code this repository compiles, not about behaviour the user will experience; look for a changed runtime shape that still compiles.",
 				"A removed or reshaped export must appear in docs/fork/dsh-api-surface.json and in the pull request body, or the upgrade is incomplete.",
 				"Version pins, `engines.dsh`, the CI install version, and the audit baseline must name the same release.",
+				"Reject any DSH alpha version in the baseline: the port follows rc only.",
 			},
 			VerifyCommands:    []string{"pnpm run vps:check"},
 			ForbiddenPaths:    []string{".github/workflows/"},
@@ -173,21 +175,68 @@ func BuiltinProfiles() map[string]ProfileConfig {
 			RunTaskLog:        boolPtr(false),
 			CloseIssueOnMerge: boolPtr(false),
 			Outcome:           workflow.OutcomeDraftPR,
-			Nodes: []workflow.Node{
-				{ID: "implement", Type: workflow.NodeAgent, Preset: workflow.PresetInitial, Session: workflow.SessionResume},
-				{ID: "fix", Type: workflow.NodeLoop, Max: 3, Until: workflow.UntilGatePassed, OnExhausted: &workflow.Exhausted{
-					Then:     workflow.ExhaustPause,
-					Question: "DSH 升级的门禁三轮没过，要人工看看吗？",
-				}, Nodes: []workflow.Node{
-					{ID: "repair", Type: workflow.NodeAgent, Preset: workflow.PresetVerifyFix, When: workflow.GuardGateFailed, Session: workflow.SessionPrevious},
-					{ID: "gate", Type: workflow.NodeRun, Run: []string{"pnpm run vps:check"}, Evidence: true, OnFailure: workflow.FailureContinue},
-				}},
-				{ID: "review-runtime", Type: workflow.NodeAgent, Preset: workflow.PresetReview, Focus: "runtime"},
-				{ID: "review-port", Type: workflow.NodeAgent, Preset: workflow.PresetReview, Focus: "port"},
-				{ID: "review-evidence", Type: workflow.NodeAgent, Preset: workflow.PresetReview, Focus: "evidence"},
-				{ID: "apply-review", Type: workflow.NodeAgent, Preset: workflow.PresetApplyReview, Session: workflow.SessionResume},
-				{ID: "confirm", Type: workflow.NodeApproval, Question: "DSH 升级会改变运行时 API，确认可以开 PR 吗？"},
+			Nodes:             dshUpgradeNodes(true),
+		},
+		"dsh-upgrade-auto": {
+			Mode:         ProfileModeGeneral,
+			BranchPrefix: "auto/dsh-",
+			ReadFiles: []string{
+				"AGENTS.md",
+				"docs/fork/GATES.md",
+				"docs/fork/FEATURE-MAP.md",
+				"docs/fork/BREAKING-CHECKLIST.md",
 			},
+			Instructions: []string{
+				"1. Move every `@deepseek-ai/dsh…` version in pnpm-workspace.yaml together with `engines.dsh` and the CI install version; `node scripts/check-dsh-pins.mjs` must pass before anything else.",
+				"The DSH baseline follows the rc channel only. An alpha version in pnpm-workspace.yaml, engines.dsh, the CI install line, or the audit baseline is a failure, not a shortcut.",
+				"2. Run `pnpm install --ignore-scripts` and `pnpm run typecheck`, then fix the port. Pinning a version that hides the break is not an upgrade.",
+				"3. Refresh docs/fork/dsh-api-surface.json with `pnpm run dsh:surface` and explain every removed or reshaped export in the pull request body.",
+				"4. Run `node scripts/check-breaking.mjs --base origin/fork/main` and work through the items it names for this diff.",
+				"5. Regenerate the compatibility table and bump the package version; the repository CI rejects an auto PR without a version bump.",
+				"6. Run `pnpm run vps:check` for the VPS-safe gate. Do not run `pnpm exec vp check` on this host.",
+			},
+			ReviewInstructions: []string{
+				"Treat a green typecheck as evidence about the code this repository compiles, not about behaviour the user will experience; look for a changed runtime shape that still compiles.",
+				"A removed or reshaped export must appear in docs/fork/dsh-api-surface.json and in the pull request body, or the upgrade is incomplete.",
+				"Version pins, `engines.dsh`, the CI install version, and the audit baseline must name the same release.",
+				"Reject any DSH alpha version in the baseline: the port follows rc only.",
+			},
+			VerifyCommands:    []string{"pnpm run vps:check"},
+			ForbiddenPaths:    []string{".github/workflows/"},
+			MaxFileSizeBytes:  defaultMaxFileSizeBytes,
+			RunReview:         boolPtr(false),
+			RunTaskLog:        boolPtr(false),
+			CloseIssueOnMerge: boolPtr(false),
+			Outcome:           workflow.OutcomeDraftPR,
+			Nodes:             dshUpgradeNodes(false),
+		},
+		"dsh-bugfix": {
+			Mode:         ProfileModeGeneral,
+			BranchPrefix: "auto/fix-",
+			ReadFiles: []string{
+				"AGENTS.md",
+				"docs/fork/GATES.md",
+				"docs/fork/FEATURE-MAP.md",
+				"docs/fork/BREAKING-CHECKLIST.md",
+			},
+			Instructions: []string{
+				"1. Reproduce the bug first and record the failing command or observation.",
+				"2. Fix the root cause and add a regression test that fails before the fix and passes after it.",
+				"3. Do not bump package.json or any release version; a bug fix is not a release.",
+				"4. Run `pnpm run vps:check` and `node scripts/check-breaking.mjs --base origin/fork/main`; report every item it names.",
+				"5. Keep the diff limited to the bug. Do not refactor unrelated code or churn comments.",
+			},
+			ReviewInstructions: []string{
+				"Verify the regression test fails on the base revision and passes on the branch.",
+				"Reject a version bump, a release-file change, or an unrelated refactor in a bug fix.",
+				"Check that the fix addresses the reported behavior, not only the test.",
+			},
+			VerifyCommands:    []string{"pnpm run vps:check"},
+			ForbiddenPaths:    []string{".github/workflows/", "package.json", "pnpm-workspace.yaml", "port/audit.lock.json"},
+			MaxFileSizeBytes:  defaultMaxFileSizeBytes,
+			RunReview:         boolPtr(true),
+			RunTaskLog:        boolPtr(true),
+			CloseIssueOnMerge: boolPtr(true),
 		},
 		"release-sync": {
 			Mode:         ProfileModeGeneral,
@@ -255,6 +304,27 @@ func BuiltinProfiles() map[string]ProfileConfig {
 			AllowPRFeedback:   boolPtr(false),
 		},
 	}
+}
+
+func dshUpgradeNodes(includeApproval bool) []workflow.Node {
+	nodes := []workflow.Node{
+		{ID: "implement", Type: workflow.NodeAgent, Preset: workflow.PresetInitial, Session: workflow.SessionResume},
+		{ID: "fix", Type: workflow.NodeLoop, Max: 3, Until: workflow.UntilGatePassed, OnExhausted: &workflow.Exhausted{
+			Then:     workflow.ExhaustPause,
+			Question: "DSH 升级的门禁三轮没过，要人工看看吗？",
+		}, Nodes: []workflow.Node{
+			{ID: "repair", Type: workflow.NodeAgent, Preset: workflow.PresetVerifyFix, When: workflow.GuardGateFailed, Session: workflow.SessionPrevious},
+			{ID: "gate", Type: workflow.NodeRun, Run: []string{"pnpm run vps:check"}, Evidence: true, OnFailure: workflow.FailureContinue},
+		}},
+		{ID: "review-runtime", Type: workflow.NodeAgent, Preset: workflow.PresetReview, Focus: "runtime"},
+		{ID: "review-port", Type: workflow.NodeAgent, Preset: workflow.PresetReview, Focus: "port"},
+		{ID: "review-evidence", Type: workflow.NodeAgent, Preset: workflow.PresetReview, Focus: "evidence"},
+		{ID: "apply-review", Type: workflow.NodeAgent, Preset: workflow.PresetApplyReview, Session: workflow.SessionResume},
+	}
+	if includeApproval {
+		nodes = append(nodes, workflow.Node{ID: "confirm", Type: workflow.NodeApproval, Question: "DSH 升级会改变运行时 API，确认可以开 PR 吗？"})
+	}
+	return nodes
 }
 
 func cloneProfile(p ProfileConfig) ProfileConfig {

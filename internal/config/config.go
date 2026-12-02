@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/paipaipai666/issue-autosync/internal/gates"
+	"github.com/paipaipai666/issue-autosync/internal/version"
 	"github.com/paipaipai666/issue-autosync/internal/workflow"
 )
 
@@ -164,17 +165,19 @@ type RouteConfig struct {
 // The zero value is disabled, so an existing deployment never starts merging
 // pull requests after an upgrade.
 type AutomergeConfig struct {
-	Mode           string // "off", "observe", or "enforce"
-	MaxRisk        string // "patch" or "minor"
-	RequireLabel   string
-	MergeMethod    string // "squash", "merge", or "rebase"
-	MaxFiles       int
-	MaxLines       int
-	ForbiddenPaths []string
-	Recheck        bool
-	Review         bool
-	ReviewAgent    string
-	MaxPerRun      int
+	Mode               string // "off", "observe", or "enforce"
+	MaxRisk            string // "patch" or "minor"
+	RequireLabel       string
+	MergeMethod        string // "squash", "merge", or "rebase"
+	MaxFiles           int
+	MaxLines           int
+	ForbiddenPaths     []string
+	AllowedChannels    []string
+	AllowChannelChange bool
+	Recheck            bool
+	Review             bool
+	ReviewAgent        string
+	MaxPerRun          int
 }
 
 func (c AutomergeConfig) Enabled() bool {
@@ -669,17 +672,19 @@ type rawRepoTarget struct {
 }
 
 type rawAutomergeConfig struct {
-	Mode           string   `json:"mode"`
-	MaxRisk        string   `json:"max_risk"`
-	RequireLabel   string   `json:"require_label"`
-	MergeMethod    string   `json:"merge_method"`
-	MaxFiles       *int     `json:"max_files"`
-	MaxLines       *int     `json:"max_lines"`
-	ForbiddenPaths []string `json:"forbidden_paths"`
-	Recheck        *bool    `json:"recheck"`
-	Review         *bool    `json:"review"`
-	ReviewAgent    string   `json:"review_agent"`
-	MaxPerRun      *int     `json:"max_per_run"`
+	Mode               string   `json:"mode"`
+	MaxRisk            string   `json:"max_risk"`
+	RequireLabel       string   `json:"require_label"`
+	MergeMethod        string   `json:"merge_method"`
+	MaxFiles           *int     `json:"max_files"`
+	MaxLines           *int     `json:"max_lines"`
+	ForbiddenPaths     []string `json:"forbidden_paths"`
+	AllowedChannels    []string `json:"allowed_channels"`
+	AllowChannelChange *bool    `json:"allow_channel_change"`
+	Recheck            *bool    `json:"recheck"`
+	Review             *bool    `json:"review"`
+	ReviewAgent        string   `json:"review_agent"`
+	MaxPerRun          *int     `json:"max_per_run"`
 }
 
 func LoadFile(path string, getenv func(string) string) (Config, error) {
@@ -1108,16 +1113,17 @@ var defaultAutomergeForbiddenPaths = []string{".github/workflows/", "CODEOWNERS"
 // is off, so adding this feature never changes an existing deployment.
 func buildAutomergeConfig(raw *rawAutomergeConfig) (AutomergeConfig, error) {
 	out := AutomergeConfig{
-		Mode:           "off",
-		MaxRisk:        "patch",
-		RequireLabel:   defaultAutomergeLabel,
-		MergeMethod:    "squash",
-		MaxFiles:       defaultAutomergeMaxFiles,
-		MaxLines:       defaultAutomergeMaxLines,
-		ForbiddenPaths: append([]string(nil), defaultAutomergeForbiddenPaths...),
-		Recheck:        true,
-		Review:         true,
-		MaxPerRun:      defaultAutomergeMaxRun,
+		Mode:            "off",
+		MaxRisk:         "patch",
+		RequireLabel:    defaultAutomergeLabel,
+		MergeMethod:     "squash",
+		MaxFiles:        defaultAutomergeMaxFiles,
+		MaxLines:        defaultAutomergeMaxLines,
+		ForbiddenPaths:  append([]string(nil), defaultAutomergeForbiddenPaths...),
+		AllowedChannels: []string{"stable", "rc"},
+		Recheck:         true,
+		Review:          true,
+		MaxPerRun:       defaultAutomergeMaxRun,
 	}
 	if raw == nil {
 		return out, nil
@@ -1195,6 +1201,23 @@ func buildAutomergeConfig(raw *rawAutomergeConfig) (AutomergeConfig, error) {
 			return AutomergeConfig{}, fmt.Errorf("automerge forbidden_paths has no usable path")
 		}
 		out.ForbiddenPaths = paths
+	}
+	if len(raw.AllowedChannels) > 0 {
+		channels := make([]string, 0, len(raw.AllowedChannels))
+		for _, rawChannel := range raw.AllowedChannels {
+			channel, ok := version.ParseChannel(rawChannel)
+			if !ok {
+				return AutomergeConfig{}, fmt.Errorf("automerge allowed_channels has unknown channel %q", rawChannel)
+			}
+			if channel == version.ChannelAlpha {
+				return AutomergeConfig{}, fmt.Errorf("automerge allowed_channels cannot include alpha; alpha is never merged automatically")
+			}
+			channels = append(channels, channel.String())
+		}
+		out.AllowedChannels = channels
+	}
+	if raw.AllowChannelChange != nil {
+		out.AllowChannelChange = *raw.AllowChannelChange
 	}
 	return out, nil
 }

@@ -71,7 +71,7 @@
     ]
   },
 
-  // Optional custom profiles (built-in "general", "dsh-upgrade", "pstack-sync",
+  // Optional custom profiles (built-in "general", "dsh-upgrade", "dsh-upgrade-auto", "dsh-bugfix", "pstack-sync",
   // and "investigate" are always available)
   "profiles": {
     "pstack-sync": {
@@ -131,7 +131,8 @@
       "allow_in_repo_config": true,
       "routes": [
         { "label": "pstack-update", "profile": "pstack-sync" },
-        { "label": "dsh-upgrade", "profile": "dsh-upgrade" },
+        { "label": "dsh-upgrade", "profile": "dsh-upgrade-auto" },
+        { "label": "bug", "profile": "dsh-bugfix" },
         { "label": "upstream-release", "profile": "release-sync" },
         { "label": "agent-task", "profile": "general" },
         { "label": "investigate", "profile": "investigate" }
@@ -160,6 +161,10 @@
         "max_files": 40,
         "max_lines": 1500,
         "forbidden_paths": [".github/workflows/", "CODEOWNERS"],
+        // stable and rc can auto-merge; alpha never does.
+        "allowed_channels": ["stable", "rc"],
+        // rc -> stable and alpha -> rc are human decisions.
+        "allow_channel_change": false,
         // Re-run the profile's verify_commands against the reviewed commit.
         "recheck": true,
         // Run one independent agent review of the committed diff.

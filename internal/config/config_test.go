@@ -514,6 +514,8 @@ func TestLoadFileAutomergePolicy(t *testing.T) {
 				"recheck": false,
 				"review": true,
 				"review_agent": "pi",
+				"allowed_channels": ["stable"],
+				"allow_channel_change": true,
 				"max_per_run": 2
 			}
 		}]
@@ -538,6 +540,21 @@ func TestLoadFileAutomergePolicy(t *testing.T) {
 	if got.Recheck || !got.Review || got.ReviewAgent != "pi" || !reflect.DeepEqual(got.ForbiddenPaths, []string{".github/"}) {
 		t.Fatalf("unexpected switches: %+v", got)
 	}
+	if !got.AllowChannelChange || !reflect.DeepEqual(got.AllowedChannels, []string{"stable"}) {
+		t.Fatalf("unexpected channels: %+v", got)
+	}
+}
+
+func TestLoadFileRejectsAlphaAutomerge(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "alpha.jsonc")
+	content := `{"repos":[{"repo":"acme/backend","routes":[{"label":"agent-task","profile":"general"}],"automerge":{"mode":"enforce","allowed_channels":["alpha"]}}]}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFile(cfgPath, nil); err == nil {
+		t.Fatal("LoadFile accepted alpha in allowed_channels")
+	}
 }
 
 func TestLoadFileAutomergeDefaultsToOff(t *testing.T) {
@@ -556,6 +573,9 @@ func TestLoadFileAutomergeDefaultsToOff(t *testing.T) {
 	}
 	if cfg.Repos[0].Automerge.MaxRisk != "patch" || cfg.Repos[0].Automerge.MergeMethod != "squash" {
 		t.Fatalf("unexpected defaults: %+v", cfg.Repos[0].Automerge)
+	}
+	if !reflect.DeepEqual(cfg.Repos[0].Automerge.AllowedChannels, []string{"stable", "rc"}) || cfg.Repos[0].Automerge.AllowChannelChange {
+		t.Fatalf("unexpected channel defaults: %+v", cfg.Repos[0].Automerge)
 	}
 }
 

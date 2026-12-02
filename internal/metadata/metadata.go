@@ -19,16 +19,19 @@ var (
 )
 
 type PRMetadata struct {
-	Issue   int    `json:"issue"`
-	Profile string `json:"profile,omitempty"`
-	Branch  string `json:"branch,omitempty"`
-	Risk    string `json:"risk,omitempty"`
+	Issue           int    `json:"issue"`
+	Profile         string `json:"profile,omitempty"`
+	Branch          string `json:"branch,omitempty"`
+	Risk            string `json:"risk,omitempty"`
+	Channel         string `json:"channel,omitempty"`
+	PreviousChannel string `json:"previous_channel,omitempty"`
 }
 
 // IssueMetadata represents the hidden JSON state stored inside a GitHub issue body.
 type IssueMetadata struct {
 	Current   string            `json:"current,omitempty"`
 	Latest    string            `json:"latest,omitempty"`
+	Channel   string            `json:"channel,omitempty"`
 	Commit    string            `json:"commit,omitempty"`
 	Session   string            `json:"session,omitempty"`
 	Nodes     map[string]string `json:"nodes,omitempty"`
@@ -84,6 +87,7 @@ func ParseOptionalTaskState(body string) (IssueMetadata, bool, error) {
 	}
 	result.Current = strings.TrimSpace(result.Current)
 	result.Latest = strings.TrimSpace(result.Latest)
+	result.Channel = strings.ToLower(strings.TrimSpace(result.Channel))
 	result.Commit = strings.TrimSpace(result.Commit)
 	result.Session = strings.TrimSpace(result.Session)
 	result.Profile = strings.TrimSpace(result.Profile)
@@ -108,6 +112,11 @@ func ValidateMetadataFields(meta IssueMetadata) error {
 	if meta.Latest != "" {
 		if err := version.Validate(meta.Latest); err != nil {
 			return fmt.Errorf("invalid latest version: %w", err)
+		}
+	}
+	if meta.Channel != "" {
+		if _, ok := version.ParseChannel(meta.Channel); !ok {
+			return fmt.Errorf("invalid channel %q: use stable, rc, beta, or alpha", meta.Channel)
 		}
 	}
 	if meta.Session != "" {
@@ -227,6 +236,8 @@ func ParsePRMetadata(body string) (PRMetadata, bool) {
 			meta.Profile = strings.TrimSpace(meta.Profile)
 			meta.Branch = strings.TrimSpace(meta.Branch)
 			meta.Risk = strings.ToLower(strings.TrimSpace(meta.Risk))
+			meta.Channel = strings.ToLower(strings.TrimSpace(meta.Channel))
+			meta.PreviousChannel = strings.ToLower(strings.TrimSpace(meta.PreviousChannel))
 			return meta, true
 		}
 	}

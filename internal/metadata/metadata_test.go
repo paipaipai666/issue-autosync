@@ -153,3 +153,25 @@ func TestParsePRRisk(t *testing.T) {
 		t.Fatal("ParsePRRisk accepted a body without a risk")
 	}
 }
+
+func TestPRMetadataRecordsTheChannel(t *testing.T) {
+	body := "Automated task for issue #4.\n\n" + RenderPRMetadata(PRMetadata{
+		Issue:           4,
+		Profile:         "dsh-upgrade-auto",
+		Channel:         "rc",
+		PreviousChannel: "rc",
+	})
+	meta, ok := ParsePRMetadata(body)
+	if !ok || meta.Channel != "rc" || meta.PreviousChannel != "rc" {
+		t.Fatalf("ParsePRMetadata() = %+v, %v", meta, ok)
+	}
+}
+
+func TestIssueMetadataRejectsAnUnknownChannel(t *testing.T) {
+	body := `Update DSH
+
+<!-- dsh-task {"current":"0.2.2-rc.5","latest":"0.2.2-rc.6","channel":"preview"} -->`
+	if _, _, err := ParseOptionalTaskState(body); err == nil {
+		t.Fatal("ParseOptionalTaskState accepted an unknown channel")
+	}
+}

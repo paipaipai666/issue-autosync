@@ -795,7 +795,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 	// The draft PR is created before the CI wait: the pull_request event is what
 	// starts the repository's workflows for an auto/* branch, so polling first
 	// would wait for checks that nothing has triggered.
-	pr, err := worker.ensureTargetDraftPR(ctx, target, ghClient, issue, meta, profile, wtDir, branch, evidence)
+	pr, err := worker.ensureTargetDraftPR(ctx, target, ghClient, issue, meta, profile, wtDir, branch, evidence, logger)
 	if err != nil {
 		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "创建草稿 PR 失败。", err, logger)
 	}
@@ -1369,16 +1369,33 @@ func (worker *Worker) saveTaskLogFromDir(workDir, repo string, issueNumber int, 
 	}
 }
 
-func (worker *Worker) ensureTargetDraftPR(ctx context.Context, target config.RepoTarget, ghClient RepoGitHub, issue gh.Issue, meta metadata.IssueMetadata, profile config.ProfileConfig, wtDir, branch string, evidence []prompt.VerificationRecord) (gh.PullRequest, error) {
+func (worker *Worker) ensureTargetDraftPR(ctx context.Context, target config.RepoTarget, ghClient RepoGitHub, issue gh.Issue, meta metadata.IssueMetadata, profile config.ProfileConfig, wtDir, branch string, evidence []prompt.VerificationRecord, logger *logging.Logger) (gh.PullRequest, error) {
 	existing, err := ghClient.FindDraftPR(ctx, branch)
 	if err != nil {
 		return gh.PullRequest{}, err
 	}
 	if existing != nil {
+		worker.applyAutomergeLabel(ctx, target, ghClient, issue, existing.Number, logger)
 		return *existing, nil
 	}
 	title := worker.pullRequestTitle(issue, profile)
-	return ghClient.CreateDraftPR(ctx, target.BaseBranch, branch, title, worker.renderIssuePRBody(ctx, target, issue, meta, profile, wtDir, branch, evidence))
+	pr, err := ghClient.CreateDraftPR(ctx, target.BaseBranch, branch, title, worker.renderIssuePRBody(ctx, target, issue, meta, profile, wtDir, branch, evidence))
+	if err != nil {
+		return gh.PullRequest{}, err
+	}
+	worker.applyAutomergeLabel(ctx, target, ghClient, issue, pr.Number, logger)
+	return pr, nil
+}
+
+// applyAutomergeLabel carries the issue-level opt-in to the pull request. The
+// merge pipeline still requires the label, so removing it here or on the issue
+// stops the merge.
+func (worker *Worker) applyAutomergeLabel(ctx context.Context, target config.RepoTarget, ghClient RepoGitHub, issue gh.Issue, prNumber int, logger *logging.Logger) {
+	policy := target.Automerge
+	if !policy.Enabled() || policy.RequireLabel == "" || !gh.HasLabel(issue, policy.RequireLabel) {
+		return
+	}
+	worker.labels(ctx, ghClient, prNumber, []string{policy.RequireLabel}, nil, logger)
 }
 
 // remoteCheckRecord turns a CI conclusion into an evidence row. "unknown" means
@@ -1421,6 +1438,14 @@ func (worker *Worker) renderIssuePRBody(ctx context.Context, target config.RepoT
 	}
 	risk := taskRisk(issue, meta)
 	fmt.Fprintf(&body, "- Risk: %s\n", risk)
+	currentChannel := version.ChannelOf(meta.Current)
+	targetChannel := version.ChannelOf(meta.Latest)
+	if parsed, ok := version.ParseChannel(meta.Channel); ok {
+		targetChannel = parsed
+	}
+	if currentChannel != version.ChannelStable || targetChannel != version.ChannelStable {
+		fmt.Fprintf(&body, "- Channel: %s -> %s\n", currentChannel, targetChannel)
+	}
 	if len(evidence) > 0 {
 		body.WriteString("\n" + prompt.RenderVerificationMarkdown(evidence, 25))
 	} else if len(profile.VerifyCommands) > 0 {
@@ -1439,10 +1464,12 @@ func (worker *Worker) renderIssuePRBody(ctx context.Context, target config.RepoT
 	}
 	body.WriteString("\nThis PR was created as a draft by issue-autosync. Review and merge manually unless this repository has the automerge pipeline enabled.")
 	body.WriteString("\n\n" + metadata.RenderPRMetadata(metadata.PRMetadata{
-		Issue:   issue.Number,
-		Profile: meta.Profile,
-		Branch:  branch,
-		Risk:    risk.String(),
+		Issue:           issue.Number,
+		Profile:         meta.Profile,
+		Branch:          branch,
+		Risk:            risk.String(),
+		Channel:         targetChannel.String(),
+		PreviousChannel: currentChannel.String(),
 	}))
 
 	return body.String()

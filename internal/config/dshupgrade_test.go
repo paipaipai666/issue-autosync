@@ -46,3 +46,44 @@ func TestDshUpgradeReviewsEveryFocus(t *testing.T) {
 		}
 	}
 }
+
+func TestDshUpgradeAutoHasNoApprovalAndKeepsTheGate(t *testing.T) {
+	profile, ok := BuiltinProfiles()["dsh-upgrade-auto"]
+	if !ok {
+		t.Fatal("builtin profile dsh-upgrade-auto is missing")
+	}
+	if profile.Outcome != workflow.OutcomeDraftPR {
+		t.Fatalf("dsh-upgrade-auto outcome = %q, want draft_pr", profile.Outcome)
+	}
+	if err := workflow.Validate(profile.Nodes, profile.Outcome, "dsh"); err != nil {
+		t.Fatalf("dsh-upgrade-auto does not validate: %v", err)
+	}
+	if workflow.HasApproval(profile.Nodes) {
+		t.Fatal("dsh-upgrade-auto must not stop for an approval")
+	}
+	if !workflow.HasEvidenceRun(profile.Nodes) {
+		t.Fatal("dsh-upgrade-auto must record an evidence run")
+	}
+	if instructions := strings.Join(profile.Instructions, "\n"); !strings.Contains(instructions, "rc channel only") {
+		t.Fatalf("dsh-upgrade-auto does not state the rc-only baseline: %s", instructions)
+	}
+}
+
+func TestDshBugfixProfileKeepsTheReleaseSurfaceClosed(t *testing.T) {
+	profile, ok := BuiltinProfiles()["dsh-bugfix"]
+	if !ok {
+		t.Fatal("builtin profile dsh-bugfix is missing")
+	}
+	if len(profile.VerifyCommands) == 0 || !strings.Contains(strings.Join(profile.VerifyCommands, "\n"), "vps:check") {
+		t.Fatalf("dsh-bugfix gate = %v, want vps:check", profile.VerifyCommands)
+	}
+	joined := strings.Join(profile.ForbiddenPaths, "\n")
+	for _, want := range []string{"package.json", "pnpm-workspace.yaml", ".github/workflows/"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("dsh-bugfix does not forbid %s: %v", want, profile.ForbiddenPaths)
+		}
+	}
+	if !strings.Contains(strings.Join(profile.Instructions, "\n"), "regression test") {
+		t.Fatalf("dsh-bugfix does not require a regression test: %v", profile.Instructions)
+	}
+}

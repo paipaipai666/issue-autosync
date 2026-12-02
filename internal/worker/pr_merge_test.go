@@ -290,3 +290,60 @@ func TestSweepQueuesALabeledPRForMerge(t *testing.T) {
 		t.Fatalf("sweep did not merge the labeled PR (merged SHA %q)", fixture.gh.mergeSHA)
 	}
 }
+
+func TestPullRequestBodyRecordsTheChannel(t *testing.T) {
+	cfg, target := testTargetConfig(t)
+	worker := &Worker{Config: cfg, Workspace: newFakeWorkspace(t.TempDir())}
+	issue := gh.Issue{Number: 5, Title: "Upgrade DSH", URL: "https://github.com/acme/backend/issues/5"}
+	meta := metadata.IssueMetadata{Current: "0.2.2-rc.5", Latest: "0.2.2-rc.6"}
+	body := worker.renderIssuePRBody(context.Background(), target, issue, meta, config.BuiltinProfiles()["general"], t.TempDir(), "auto/issue-5", nil)
+	if !strings.Contains(body, "- Channel: rc -> rc") {
+		t.Fatalf("PR body does not state the channel:\n%s", body)
+	}
+	if !strings.Contains(body, `"channel":"rc"`) || !strings.Contains(body, `"previous_channel":"rc"`) {
+		t.Fatalf("PR metadata does not carry the channel:\n%s", body)
+	}
+}
+
+func TestAutomergeLabelIsCopiedFromTheIssueToThePR(t *testing.T) {
+	cfg, ghClient, ws := narrowReviewConfig(t)
+	target := cfg.Repos[0]
+	target.Automerge = config.AutomergeConfig{
+		Mode:            "observe",
+		MaxRisk:         "patch",
+		RequireLabel:    "automerge",
+		MergeMethod:     "squash",
+		MaxFiles:        40,
+		MaxLines:        1500,
+		ForbiddenPaths:  []string{".github/workflows/"},
+		AllowedChannels: []string{"stable", "rc"},
+		Recheck:         false,
+		Review:          true,
+		MaxPerRun:       3,
+	}
+	cfg.Repos = []config.RepoTarget{target}
+	issue := ghClient.issues[91]
+	issue.Labels = append(issue.Labels, gh.Label{Name: "automerge"})
+	ghClient.addIssue(issue)
+
+	agent := &fakeAgent{}
+	worker := &Worker{
+		Config:    cfg,
+		GH:        ghClient,
+		Workspace: ws,
+		Agent:     agent,
+		VerifyRunner: func(_ context.Context, _ string, _ execx.Options) (execx.Result, error) {
+			return execx.Result{Stdout: "ok"}, nil
+		},
+		Now: func() time.Time { return time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC) },
+	}
+	if err := worker.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(ghClient.prs) != 1 {
+		t.Fatalf("draft PRs = %d, want one", len(ghClient.prs))
+	}
+	if !gh.PRHasLabel(ghClient.prs[0], "automerge") {
+		t.Fatalf("PR labels = %+v, want the issue opt-in copied", ghClient.prs[0].Labels)
+	}
+}

@@ -178,3 +178,52 @@ func contains(values []string, want string) bool {
 	}
 	return false
 }
+
+func TestEvaluateAllowsAnRCRelease(t *testing.T) {
+	snap := cleanSnapshot()
+	snap.Channel = version.ChannelRC
+	snap.PreviousChannel = version.ChannelRC
+	if decision := Evaluate(cleanPolicy(), snap); !decision.Allow {
+		t.Fatalf("rc release blocked: %v", decision.Reasons)
+	}
+}
+
+func TestEvaluateBlocksAlpha(t *testing.T) {
+	snap := cleanSnapshot()
+	snap.Channel = version.ChannelAlpha
+	snap.PreviousChannel = version.ChannelAlpha
+	decision := Evaluate(cleanPolicy(), snap)
+	if decision.Allow || !contains(decision.Reasons, "channel alpha is not eligible") {
+		t.Fatalf("alpha release was allowed: %v", decision.Reasons)
+	}
+}
+
+func TestEvaluateBlocksAChannelChange(t *testing.T) {
+	snap := cleanSnapshot()
+	snap.Channel = version.ChannelStable
+	snap.PreviousChannel = version.ChannelRC
+	decision := Evaluate(cleanPolicy(), snap)
+	if decision.Allow || !contains(decision.Reasons, "channel change rc -> stable requires a human") {
+		t.Fatalf("channel promotion was allowed: %v", decision.Reasons)
+	}
+}
+
+func TestEvaluateAllowsAChannelChangeWhenConfigured(t *testing.T) {
+	policy := cleanPolicy()
+	policy.AllowChannelChange = true
+	snap := cleanSnapshot()
+	snap.Channel = version.ChannelStable
+	snap.PreviousChannel = version.ChannelRC
+	if decision := Evaluate(policy, snap); !decision.Allow {
+		t.Fatalf("configured channel promotion blocked: %v", decision.Reasons)
+	}
+}
+
+func TestEvaluateBlocksAnUnknownChannel(t *testing.T) {
+	snap := cleanSnapshot()
+	snap.Channel = version.ChannelUnknown
+	decision := Evaluate(cleanPolicy(), snap)
+	if decision.Allow {
+		t.Fatal("unknown channel was allowed")
+	}
+}

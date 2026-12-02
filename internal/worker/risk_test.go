@@ -23,11 +23,19 @@ func labels(names ...string) []gh.Label {
 	return out
 }
 
-func TestTaskRiskPrefersTheExplicitLabel(t *testing.T) {
+func TestTaskRiskLabelsOnlyRaiseTheVersionDelta(t *testing.T) {
 	issue := gh.Issue{Labels: labels("risk:major")}
 	meta := metadata.IssueMetadata{Current: "1.0.0", Latest: "1.0.1"}
 	if got := taskRisk(issue, meta); got != version.LevelMajor {
-		t.Fatalf("taskRisk() = %q, want the label to win over a patch delta", got)
+		t.Fatalf("taskRisk() = %q, want the label to raise a patch delta", got)
+	}
+}
+
+func TestTaskRiskLabelsCannotLowerTheVersionDelta(t *testing.T) {
+	issue := gh.Issue{Labels: labels("risk:patch")}
+	meta := metadata.IssueMetadata{Current: "1.0.0", Latest: "2.0.0"}
+	if got := taskRisk(issue, meta); got != version.LevelMajor {
+		t.Fatalf("taskRisk() = %q, want the major delta to survive a risk:patch label", got)
 	}
 }
 

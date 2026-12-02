@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.0
+
+### Added
+
+- Channel-aware automerge. `automerge.allowed_channels` defaults to `stable` and `rc`; `alpha` is rejected at load time and never merged. A channel change, including `rc -> stable` and `alpha -> rc`, requires a human even when the version delta is a patch. The draft PR records `channel` and `previous_channel` in its hidden metadata.
+- `dsh-upgrade-auto` profile: the DSH upgrade pipeline without the approval node, for rc patches the merge pipeline may land. `dsh-upgrade` and `dsh-upgrade-auto` now state the rc-only baseline. A minor or major delta still fails the automerge risk gate.
+- `dsh-bugfix` profile: reproduce, add a regression test, keep `package.json`, `pnpm-workspace.yaml`, `.github/workflows/`, and the audit lock closed, run `vps:check`, and open a draft PR that closes the issue.
+- The worker copies the issue's `automerge` label to the PR it opens, so the opt-in is recorded once on the issue.
+
+### Changed
+
+- A `risk:` label can raise the version-delta tier but can no longer lower it. `risk:patch` on a major version change stays major; `risk:major` on a patch change is still major.
+
 ## Unreleased
 
 ### Added

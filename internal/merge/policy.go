@@ -24,11 +24,13 @@ type File struct {
 
 // Policy is the repository's merge policy, already validated by config.
 type Policy struct {
-	MaxRisk        version.Level
-	RequireLabel   string
-	MaxFiles       int
-	MaxLines       int
-	ForbiddenPaths []string
+	MaxRisk            version.Level
+	RequireLabel       string
+	MaxFiles           int
+	MaxLines           int
+	ForbiddenPaths     []string
+	AllowedChannels    []string
+	AllowChannelChange bool
 }
 
 // Snapshot is everything the decision reads. It is rebuilt for every run so a
@@ -42,6 +44,8 @@ type Snapshot struct {
 	BaseBranch       string
 	HeadSHA          string
 	Risk             version.Level
+	Channel          version.Channel
+	PreviousChannel  version.Channel
 	Labels           []string
 	ReviewDecision   string
 	Mergeable        string
@@ -97,6 +101,17 @@ func Evaluate(policy Policy, snap Snapshot) Decision {
 		add("risk tier is unknown")
 	default:
 		add("risk tier %q is unknown", snap.Risk)
+	}
+
+	channel := snap.Channel
+	if channel == "" {
+		channel = version.ChannelStable
+	}
+	if !channelAllowed(channel, policy.AllowedChannels) {
+		add("channel %s is not eligible for automerge", channel)
+	}
+	if snap.PreviousChannel != "" && snap.PreviousChannel != channel && !policy.AllowChannelChange {
+		add("channel change %s -> %s requires a human", snap.PreviousChannel, channel)
 	}
 
 	switch strings.ToUpper(strings.TrimSpace(snap.ReviewDecision)) {
@@ -179,6 +194,21 @@ func RenderReasons(reasons []string) string {
 		lines = append(lines, "- "+reason)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func channelAllowed(channel version.Channel, allowed []string) bool {
+	if !channel.Known() {
+		return false
+	}
+	if len(allowed) == 0 {
+		return channel == version.ChannelStable || channel == version.ChannelRC
+	}
+	for _, candidate := range allowed {
+		if strings.EqualFold(strings.TrimSpace(candidate), channel.String()) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasLabel(labels []string, want string) bool {

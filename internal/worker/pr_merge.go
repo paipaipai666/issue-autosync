@@ -158,11 +158,13 @@ func (worker *Worker) mergeProfile(target config.RepoTarget, pr gh.PullRequest) 
 
 func mergePolicy(cfg config.AutomergeConfig) merge.Policy {
 	return merge.Policy{
-		MaxRisk:        version.Level(cfg.MaxRisk),
-		RequireLabel:   cfg.RequireLabel,
-		MaxFiles:       cfg.MaxFiles,
-		MaxLines:       cfg.MaxLines,
-		ForbiddenPaths: cfg.ForbiddenPaths,
+		MaxRisk:            version.Level(cfg.MaxRisk),
+		RequireLabel:       cfg.RequireLabel,
+		MaxFiles:           cfg.MaxFiles,
+		MaxLines:           cfg.MaxLines,
+		ForbiddenPaths:     cfg.ForbiddenPaths,
+		AllowedChannels:    cfg.AllowedChannels,
+		AllowChannelChange: cfg.AllowChannelChange,
 	}
 }
 
@@ -187,6 +189,16 @@ func (worker *Worker) mergeSnapshot(ctx context.Context, target config.RepoTarge
 	if parsed, ok := metadata.ParsePRRisk(pr.Body); ok {
 		risk = parsed
 	}
+	channel := version.ChannelStable
+	previousChannel := version.ChannelStable
+	if prMeta, ok := metadata.ParsePRMetadata(pr.Body); ok {
+		if prMeta.Channel != "" {
+			channel = version.Channel(prMeta.Channel)
+		}
+		if prMeta.PreviousChannel != "" {
+			previousChannel = version.Channel(prMeta.PreviousChannel)
+		}
+	}
 	checkList := make([]merge.Check, 0, len(checks))
 	for _, check := range checks {
 		checkList = append(checkList, merge.Check{Name: check.Name, Status: check.Status, Conclusion: check.Conclusion})
@@ -200,6 +212,8 @@ func (worker *Worker) mergeSnapshot(ctx context.Context, target config.RepoTarge
 		BaseBranch:       target.BaseBranch,
 		HeadSHA:          pr.HeadRefOID,
 		Risk:             risk,
+		Channel:          channel,
+		PreviousChannel:  previousChannel,
 		Labels:           labels,
 		ReviewDecision:   pr.ReviewDecision,
 		Mergeable:        pr.Mergeable,
