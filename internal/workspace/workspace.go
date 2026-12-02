@@ -240,6 +240,13 @@ func (manager *Manager) PreparePRWorktree(ctx context.Context, target config.Rep
 		mu.Unlock()
 		return "", err
 	}
+	// A worker base repo can be a single-branch clone, so the sweep fetch does
+	// not bring in pull request branches. Fetch the one branch this worktree
+	// needs before add -B resolves origin/<branch>.
+	if _, err := manager.gitRemoteAt(ctx, baseDir, "fetch", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch); err != nil {
+		mu.Unlock()
+		return "", fmt.Errorf("fetch PR branch %s: %w", branch, err)
+	}
 	wtDir := manager.WorktreeDirForKey(target, fmt.Sprintf("pr-%d", prNumber))
 
 	_, _ = execx.Run(ctx, manager.gitCommand(), []string{"worktree", "remove", "--force", wtDir}, execx.Options{Dir: baseDir})

@@ -224,6 +224,34 @@ func TestCommitDoesNotRunRepoHooks(t *testing.T) {
 	}
 }
 
+func TestPreparePRWorktreeFetchesFromASingleBranchClone(t *testing.T) {
+	tmp, target := setupTestRemoteRepo(t)
+	seed := filepath.Join(tmp, "seed")
+	bare := filepath.Join(tmp, "remote.git")
+
+	runGit(t, seed, "checkout", "-B", "auto/issue-9")
+	if err := os.WriteFile(filepath.Join(seed, "pr.txt"), []byte("from the PR branch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, seed, "add", "-A")
+	runGit(t, seed, "-c", "user.name=tester", "-c", "user.email=tester@example.com", "commit", "-m", "pr branch")
+	runGit(t, seed, "push", "-u", "origin", "auto/issue-9")
+
+	base := filepath.Join(tmp, "single-branch")
+	runGit(t, tmp, "clone", "--no-checkout", "--single-branch", "--branch", "main", bare, base)
+	target.Workspace = base
+	mgr := New(config.Config{WorkspaceRoot: filepath.Join(tmp, "ws"), GitCommand: "git"}, nil)
+
+	wt, err := mgr.PreparePRWorktree(context.Background(), target, 9, "auto/issue-9")
+	if err != nil {
+		t.Fatalf("PreparePRWorktree() error = %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(wt, "pr.txt")); err != nil || strings.TrimSpace(string(data)) != "from the PR branch" {
+		t.Fatalf("PR worktree file = %q, %v", data, err)
+	}
+	_ = mgr.CleanupPRWorktree(context.Background(), target, 9)
+}
+
 func TestConcurrentWorktreesAndPRCheckout(t *testing.T) {
 	tmp, target := setupTestRemoteRepo(t)
 	ctx := context.Background()
