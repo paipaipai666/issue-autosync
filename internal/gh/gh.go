@@ -306,6 +306,7 @@ func (client *Client) Close(ctx context.Context, number int) error {
 }
 
 type CheckRun struct {
+	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
@@ -329,7 +330,27 @@ func (client *Client) CheckRuns(ctx context.Context, sha string) ([]CheckRun, er
 	if err := json.Unmarshal([]byte(output), &payload); err != nil {
 		return nil, fmt.Errorf("decode check runs: %w", err)
 	}
-	return payload.CheckRuns, nil
+	return latestCheckRuns(payload.CheckRuns), nil
+}
+
+// latestCheckRuns keeps the newest run per check name. A label or reopen event
+// can start a second CI run for the same commit and cancel the first; the
+// canceled duplicate describes a superseded attempt, not the current state.
+func latestCheckRuns(runs []CheckRun) []CheckRun {
+	positions := make(map[string]int, len(runs))
+	out := make([]CheckRun, 0, len(runs))
+	for _, run := range runs {
+		index, seen := positions[run.Name]
+		if !seen {
+			positions[run.Name] = len(out)
+			out = append(out, run)
+			continue
+		}
+		if run.ID > out[index].ID {
+			out[index] = run
+		}
+	}
+	return out
 }
 
 func (client *Client) FailedRunLog(ctx context.Context, branch string, maxLines int) string {

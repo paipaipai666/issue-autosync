@@ -287,3 +287,37 @@ func TestMergePRRejectsAnUnknownMethod(t *testing.T) {
 		t.Fatal("MergePR accepted an unsupported merge method")
 	}
 }
+
+func TestLatestCheckRunsKeepsTheNewestRunPerName(t *testing.T) {
+	runs := latestCheckRuns([]CheckRun{
+		{ID: 1, Name: "Check (Linux)", Conclusion: "cancelled"},
+		{ID: 2, Name: "Check (Linux)", Conclusion: "success"},
+		{ID: 3, Name: "Gate surface", Conclusion: "failure"},
+		{ID: 4, Name: "Gate surface", Conclusion: "cancelled"},
+	})
+	if len(runs) != 2 {
+		t.Fatalf("latestCheckRuns() = %+v, want two names", runs)
+	}
+	if runs[0].Conclusion != "success" {
+		t.Fatalf("Check (Linux) = %q, want the newer success", runs[0].Conclusion)
+	}
+	if runs[1].Conclusion != "cancelled" {
+		t.Fatalf("Gate surface = %q, want the newer cancelled run", runs[1].Conclusion)
+	}
+}
+
+func TestCheckRunsDeduplicatesSupersededRuns(t *testing.T) {
+	t.Setenv("GO_WANT_GH_HELPER", "1")
+	t.Setenv("GH_HELPER_STDOUT", `{"check_runs":[
+		{"id":1,"name":"Check","status":"completed","conclusion":"cancelled"},
+		{"id":2,"name":"Check","status":"completed","conclusion":"success"}
+	]}`)
+	client := New("owner/repo", os.Args[0], false, nil)
+	runs, err := client.CheckRuns(context.Background(), "abc")
+	if err != nil {
+		t.Fatalf("CheckRuns() error = %v", err)
+	}
+	if len(runs) != 1 || runs[0].ID != 2 || runs[0].Conclusion != "success" {
+		t.Fatalf("CheckRuns() = %+v, want only the newer success", runs)
+	}
+}
