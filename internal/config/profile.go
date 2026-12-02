@@ -19,7 +19,6 @@ const (
 	defaultMaxFileSizeBytes int64 = 5 * 1024 * 1024
 )
 
-// ProfileConfig defines how a class of issues is prepared, prompted, reviewed, verified, and committed.
 type ProfileConfig struct {
 	Mode                     string
 	BranchPrefix             string
@@ -46,7 +45,6 @@ type ProfileConfig struct {
 	ReviewTimeout            time.Duration
 }
 
-// ShouldRunReview reports whether the independent review pass is enabled for this profile.
 func (p ProfileConfig) ShouldRunReview() bool {
 	if p.RunReview == nil {
 		return true
@@ -54,7 +52,6 @@ func (p ProfileConfig) ShouldRunReview() bool {
 	return *p.RunReview
 }
 
-// ShouldRunTaskLog reports whether the maintainer task-log pass is enabled for this profile.
 func (p ProfileConfig) ShouldRunTaskLog() bool {
 	if p.RunTaskLog == nil {
 		return true
@@ -62,7 +59,6 @@ func (p ProfileConfig) ShouldRunTaskLog() bool {
 	return *p.RunTaskLog
 }
 
-// ShouldPollCI reports whether the worker waits for remote checks after pushing a branch.
 func (p ProfileConfig) ShouldPollCI() bool {
 	if p.PollCI == nil {
 		return p.Mode != ProfileModeInvestigate
@@ -79,7 +75,6 @@ func (p ProfileConfig) ShouldAllowMajor() bool {
 	return *p.AllowMajor
 }
 
-// ShouldCloseIssueOnMerge reports whether draft PR bodies should include "Closes #<N>".
 func (p ProfileConfig) ShouldCloseIssueOnMerge() bool {
 	if p.CloseIssueOnMerge != nil {
 		return *p.CloseIssueOnMerge
@@ -87,7 +82,6 @@ func (p ProfileConfig) ShouldCloseIssueOnMerge() bool {
 	return p.Mode != ProfileModeVersionSync
 }
 
-// ShouldAllowPRFeedback reports whether PR review comments should trigger automated follow-up commits.
 func (p ProfileConfig) ShouldAllowPRFeedback() bool {
 	if p.AllowPRFeedback != nil {
 		return *p.AllowPRFeedback
@@ -99,7 +93,6 @@ func boolPtr(v bool) *bool {
 	return &v
 }
 
-// BuiltinProfiles returns fresh copies of the built-in "general" and "pstack-sync" task profiles.
 func BuiltinProfiles() map[string]ProfileConfig {
 	return map[string]ProfileConfig{
 		"general": {

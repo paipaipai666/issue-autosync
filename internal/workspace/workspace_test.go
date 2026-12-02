@@ -88,7 +88,6 @@ func TestWorktreesIsolateConcurrentPausedIssue(t *testing.T) {
 		GitCommand:    "git",
 	}, nil)
 
-	// Issue #1 starts and pauses for human decision with uncommitted changes.
 	wt1, err := mgr.PrepareWorktree(ctx, target, 1, "auto/issue-1", "", "")
 	if err != nil {
 		t.Fatalf("PrepareWorktree(1) error = %v", err)
@@ -100,7 +99,6 @@ func TestWorktreesIsolateConcurrentPausedIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Issue #2 arrives, completes, pushes, and cleans up while Issue #1 is paused.
 	wt2, err := mgr.PrepareWorktree(ctx, target, 2, "auto/issue-2", "", "")
 	if err != nil {
 		t.Fatalf("PrepareWorktree(2) error = %v", err)
@@ -271,7 +269,6 @@ func TestConcurrentWorktreesAndPRCheckout(t *testing.T) {
 		t.Fatalf("concurrent worktree error: %v", err)
 	}
 
-	// Prepare a PR worktree from pushed branch auto/issue-2, add another commit, and push again.
 	prWT, err := mgr.PreparePRWorktree(ctx, target, 200, "auto/issue-2")
 	if err != nil {
 		t.Fatalf("PreparePRWorktree() error = %v", err)

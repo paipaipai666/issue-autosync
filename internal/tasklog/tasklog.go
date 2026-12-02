@@ -10,7 +10,6 @@ import (
 	"strings"
 )
 
-// Finding is one actionable item recorded in a task log.
 type Finding struct {
 	Title      string
 	Category   string
@@ -21,7 +20,6 @@ type Finding struct {
 	Source     string
 }
 
-// Group is one normalized signature repeated across task logs.
 type Group struct {
 	Signature  string
 	Category   string
@@ -33,7 +31,6 @@ type Group struct {
 	Workaround string
 }
 
-// Report is the aggregate of a window of task logs.
 type Report struct {
 	Logs     int
 	Findings int
@@ -295,7 +292,6 @@ func (r Report) MaxRepeats() int {
 	return max
 }
 
-// Summary renders a compact report suitable for a review prompt.
 func (r Report) Summary() string {
 	if len(r.Groups) == 0 {
 		return fmt.Sprintf("task-log report: no findings in %d logs", r.Logs)
@@ -315,7 +311,6 @@ func (r Report) Summary() string {
 	return strings.TrimRight(b.String(), "\n")
 }
 
-// Render renders the full report for the CLI.
 func (r Report) Render() string {
 	if len(r.Groups) == 0 {
 		return fmt.Sprintf("task-log report: no findings in %d logs\n", r.Logs)

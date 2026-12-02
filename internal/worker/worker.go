@@ -85,7 +85,6 @@ type WorkspaceController interface {
 	ReleaseLease(ctx context.Context, dir string, lease workspace.Lease) error
 }
 
-// Worker orchestrates automated GitHub issue processing across repositories and profiles.
 type Worker struct {
 	Config       config.Config
 	GH           RepoGitHub
@@ -98,7 +97,6 @@ type Worker struct {
 	Now          func() time.Time
 }
 
-// New constructs a Worker wired to real gh, git worktree, and agent runners.
 func New(cfg config.Config) (*Worker, error) {
 	runner, err := agent.New(cfg)
 	if err != nil {
@@ -131,7 +129,6 @@ func (worker *Worker) AcquireHostLock() (*lock.Guard, bool, error) {
 	return worker.acquireRunLock()
 }
 
-// Run executes one poll sweep across all configured repositories and routes.
 func (worker *Worker) Run(ctx context.Context) error {
 	if worker.Config.DryRun {
 		return worker.printDryRun(ctx)
@@ -390,7 +387,6 @@ func (worker *Worker) DispatchWebhookIssueUnlocked(ctx context.Context, repoName
 	return nil
 }
 
-// RunSingleIssue processes a single specified repository issue (used by CLI --issue and future webhook dispatch).
 func (worker *Worker) RunSingleIssue(ctx context.Context, repoName string, issueNumber int) error {
 	if issueNumber <= 0 {
 		return fmt.Errorf("issue number must be positive, got %d", issueNumber)
@@ -450,7 +446,6 @@ func (worker *Worker) RunSingleIssue(ctx context.Context, repoName string, issue
 	return worker.ProcessTargetIssue(ctx, target, pendingLabel, profileName, issue, resume, answer)
 }
 
-// ProcessIssue executes a single issue on the first configured repository (kept for legacy callers).
 func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume bool, answer string) error {
 	repos := worker.Config.EffectiveRepos()
 	if len(repos) == 0 {
@@ -466,7 +461,6 @@ func (worker *Worker) ProcessIssue(ctx context.Context, issue gh.Issue, resume b
 	return worker.ProcessTargetIssue(ctx, target, pendingLabel, profileName, issue, resume, answer)
 }
 
-// ProcessTargetIssue executes the full lifecycle for one issue against a target repository and profile.
 func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.RepoTarget, pendingLabel, profileName string, issue gh.Issue, resume bool, answer string) error {
 	logger, err := logging.NewForRepo(worker.logDir(), target.Repo, issue.Number)
 	if err != nil {

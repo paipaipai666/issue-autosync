@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// Options configures subprocess execution.
 type Options struct {
 	Dir     string
 	Env     []string
@@ -21,7 +20,6 @@ type Options struct {
 	Stream  io.Writer
 }
 
-// Result holds bounded subprocess output and exit status.
 type Result struct {
 	Stdout   string
 	Stderr   string
@@ -90,7 +88,6 @@ func Run(ctx context.Context, name string, args []string, options Options) (Resu
 	return result, fmt.Errorf("%s could not start: %w", name, err)
 }
 
-// RunOK executes a command and returns an error if the exit code is non-zero.
 func RunOK(ctx context.Context, name string, args []string, options Options) (Result, error) {
 	result, err := Run(ctx, name, args, options)
 	if err != nil {
@@ -109,13 +106,11 @@ func RunOK(ctx context.Context, name string, args []string, options Options) (Re
 	return result, nil
 }
 
-// RunShellOK runs a command line inside the platform shell and requires a zero exit code.
 func RunShellOK(ctx context.Context, script string, options Options) (Result, error) {
 	shell, args := ShellCommand(script)
 	return RunOK(ctx, shell, args, options)
 }
 
-// Tail returns up to the last lines of value.
 func Tail(value string, lines int) string {
 	trimmed := strings.TrimRight(value, "\r\n")
 	if trimmed == "" || lines <= 0 {

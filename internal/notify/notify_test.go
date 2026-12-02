@@ -49,7 +49,6 @@ func TestDispatcherFormatsAndFiltering(t *testing.T) {
 	d := New(cfg, nil)
 	ts := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 
-	// Filtered out event should send nothing.
 	if err := d.Notify(context.Background(), Event{
 		Type:        EventDone,
 		Repo:        "acme/demo",
@@ -79,7 +78,6 @@ func TestDispatcherFormatsAndFiltering(t *testing.T) {
 		t.Fatalf("expected 5 notifications, got %d", len(got))
 	}
 
-	// Generic HMAC check.
 	mac := hmac.New(sha256.New, []byte("gen-secret"))
 	_, _ = mac.Write([]byte(got[0].body))
 	wantSig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
@@ -87,7 +85,6 @@ func TestDispatcherFormatsAndFiltering(t *testing.T) {
 		t.Fatalf("generic sig = %q, want %q", got[0].sig, wantSig)
 	}
 
-	// Feishu JSON structure.
 	var feishuPayload map[string]any
 	if err := json.Unmarshal([]byte(got[1].body), &feishuPayload); err != nil {
 		t.Fatal(err)
@@ -96,7 +93,6 @@ func TestDispatcherFormatsAndFiltering(t *testing.T) {
 		t.Fatalf("unexpected feishu payload: %+v", feishuPayload)
 	}
 
-	// Slack, Discord, Telegram fields.
 	if !strings.Contains(got[2].body, `"text":`) || !strings.Contains(got[2].body, "NEEDS_HUMAN") {
 		t.Fatalf("unexpected slack payload: %s", got[2].body)
 	}

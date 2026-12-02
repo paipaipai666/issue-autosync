@@ -5,11 +5,9 @@ import (
 	"strings"
 )
 
-// Mode says what a gate does when its condition is met.
 type Mode string
 
 const (
-	// Off skips the gate entirely.
 	ModeOff Mode = "off"
 	// Observe records what the gate would have blocked and lets the task through.
 	ModeObserve Mode = "observe"
@@ -30,8 +28,6 @@ func Parse(value string) (Mode, error) {
 	}
 }
 
-// Blocks reports whether a gate in this mode stops the task.
 func (mode Mode) Blocks() bool { return mode != ModeOff && mode != ModeObserve }
 
-// Observes reports whether a gate in this mode records a hit without blocking.
 func (mode Mode) Observes() bool { return mode == ModeObserve }

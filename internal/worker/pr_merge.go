@@ -32,7 +32,6 @@ const (
 // and checking it out. No verdict is recorded for a tree nobody reviewed.
 var errMergeHeadMoved = errors.New("pull request head moved before review")
 
-// DispatchWebhookPRMergeUnlocked runs the review-and-merge pipeline for one PR.
 func (worker *Worker) DispatchWebhookPRMergeUnlocked(ctx context.Context, repoName string, prNumber int) error {
 	if prNumber <= 0 {
 		return nil

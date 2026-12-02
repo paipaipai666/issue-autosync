@@ -33,7 +33,6 @@ const (
 	defaultQueueSize           = 128
 )
 
-// ServerConfig configures the long-running serve webhook/polling daemon.
 type ServerConfig struct {
 	Listen        string
 	WebhookPath   string
@@ -42,7 +41,6 @@ type ServerConfig struct {
 	QueueSize     int
 }
 
-// NotifyTarget configures one outbound notification channel.
 type NotifyTarget struct {
 	Type   string
 	URL    string
@@ -50,7 +48,6 @@ type NotifyTarget struct {
 	ChatID string
 }
 
-// NotifyConfig configures outbound status notifications.
 type NotifyConfig struct {
 	Events  []string
 	Targets []NotifyTarget
@@ -65,7 +62,6 @@ type SandboxConfig struct {
 	UnshareNet   bool
 }
 
-// DetectNotifyType infers the notification payload format from a webhook URL.
 func DetectNotifyType(rawURL string) string {
 	lower := strings.ToLower(strings.TrimSpace(rawURL))
 	switch {
@@ -82,7 +78,6 @@ func DetectNotifyType(rawURL string) string {
 	}
 }
 
-// Labels defines the GitHub label names used as issue workflow states.
 type Labels struct {
 	Pending    string
 	Running    string
@@ -91,7 +86,6 @@ type Labels struct {
 	NeedsHuman string
 }
 
-// RouteConfig maps a GitHub issue label to a task profile.
 type RouteConfig struct {
 	Label   string
 	Profile string
@@ -114,17 +108,14 @@ type AutomergeConfig struct {
 	MaxPerRun      int
 }
 
-// Enabled reports whether the merge pipeline should look at pull requests at all.
 func (c AutomergeConfig) Enabled() bool {
 	return c.Mode == "observe" || c.Mode == "enforce"
 }
 
-// Enforcing reports whether a reviewed pull request may actually be merged.
 func (c AutomergeConfig) Enforcing() bool {
 	return c.Mode == "enforce"
 }
 
-// RepoTarget configures one repository watched by the automation worker.
 type RepoTarget struct {
 	Repo              string
 	RepoOwner         string
@@ -139,7 +130,6 @@ type RepoTarget struct {
 	Automerge         AutomergeConfig
 }
 
-// Config holds the complete runtime configuration loaded from a JSONC file or environment variables.
 type Config struct {
 	ConfigPath          string
 	Repo                string
@@ -210,7 +200,6 @@ func defaultWorkerID() string {
 	return fmt.Sprintf("%s-%d", host, os.Getpid())
 }
 
-// EffectiveMaxConcurrency returns the positive bounded worker concurrency.
 func (c Config) EffectiveMaxConcurrency() int {
 	if c.MaxConcurrency <= 0 {
 		return 1
@@ -218,7 +207,6 @@ func (c Config) EffectiveMaxConcurrency() int {
 	return c.MaxConcurrency
 }
 
-// ShouldPostProgress reports whether live progress comments should be created and updated on issues.
 func (c Config) ShouldPostProgress() bool {
 	if c.ProgressComment == nil {
 		return true
@@ -226,12 +214,10 @@ func (c Config) ShouldPostProgress() bool {
 	return *c.ProgressComment
 }
 
-// Load reads configuration from AUTOSYNC_CONFIG if set, otherwise from environment variables.
 func Load() (Config, error) {
 	return LoadWithPath("")
 }
 
-// LoadWithPath reads configuration from configPath (or AUTOSYNC_CONFIG), falling back to environment variables.
 func LoadWithPath(configPath string) (Config, error) {
 	path := strings.TrimSpace(configPath)
 	if path == "" {
@@ -243,7 +229,6 @@ func LoadWithPath(configPath string) (Config, error) {
 	return LoadFromEnv(os.Getenv)
 }
 
-// LoadFromEnv loads single-repository configuration from legacy AUTOSYNC_* environment variables.
 func LoadFromEnv(getenv func(string) string) (Config, error) {
 	repo := value(getenv, "AUTOSYNC_REPO", "paipaipai666/dsh-pstack")
 	owner, name, err := splitRepo(repo)
@@ -425,7 +410,6 @@ func LoadFromEnv(getenv func(string) string) (Config, error) {
 	}, nil
 }
 
-// EffectiveRepos returns the configured repository targets, synthesizing one from legacy fields if needed.
 func (c Config) EffectiveRepos() []RepoTarget {
 	if len(c.Repos) > 0 {
 		return c.Repos
@@ -465,7 +449,6 @@ func (c Config) EffectiveRepos() []RepoTarget {
 	}
 }
 
-// ResolveProfile returns a normalized copy of the named profile.
 func (c Config) ResolveProfile(name string) (ProfileConfig, error) {
 	key := strings.TrimSpace(name)
 	if key == "" {
@@ -617,7 +600,6 @@ type rawAutomergeConfig struct {
 	MaxPerRun      *int     `json:"max_per_run"`
 }
 
-// LoadFile loads and validates a multi-repo, multi-profile JSON/JSONC configuration file.
 func LoadFile(path string, getenv func(string) string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {

@@ -6,7 +6,6 @@ import (
 	"strings"
 )
 
-// Normalize trims surrounding whitespace and a single leading "v" prefix.
 func Normalize(value string) string {
 	return strings.TrimPrefix(strings.TrimSpace(value), "v")
 }

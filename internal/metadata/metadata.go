@@ -18,7 +18,6 @@ var (
 	commitPattern     = regexp.MustCompile(`^[0-9a-fA-F]{6,40}$`)
 )
 
-// PRMetadata stores machine-readable linkage metadata inside automated Draft PR bodies.
 type PRMetadata struct {
 	Issue   int    `json:"issue"`
 	Profile string `json:"profile,omitempty"`
@@ -39,13 +38,11 @@ type IssueMetadata struct {
 	StartedAt string            `json:"startedAt,omitempty"`
 }
 
-// Option represents a selectable choice in a maintainer decision request.
 type Option struct {
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
 }
 
-// Question represents one product question inside a decision request.
 type Question struct {
 	ID          string   `json:"id"`
 	Question    string   `json:"question"`
@@ -58,7 +55,6 @@ type Decision struct {
 	Questions []Question `json:"questions"`
 }
 
-// ParseIssueMetadata extracts required version-sync metadata from an issue body.
 func ParseIssueMetadata(body string) (IssueMetadata, error) {
 	result, found, err := ParseOptionalTaskState(body)
 	if err != nil {
@@ -76,7 +72,6 @@ func ParseIssueMetadata(body string) (IssueMetadata, error) {
 	return result, nil
 }
 
-// ParseOptionalTaskState extracts task metadata if a dsh-task block is present.
 func ParseOptionalTaskState(body string) (IssueMetadata, bool, error) {
 	match := metadataPattern.FindStringSubmatch(body)
 	if match == nil {
@@ -101,7 +96,6 @@ func ParseOptionalTaskState(body string) (IssueMetadata, bool, error) {
 	return result, true, nil
 }
 
-// ValidateMetadataFields validates safety invariants on parsed issue metadata fields.
 func ValidateMetadataFields(meta IssueMetadata) error {
 	if meta.Commit != "" && !commitPattern.MatchString(meta.Commit) {
 		return fmt.Errorf("invalid commit sha %q: must be 6-40 hex characters", meta.Commit)
@@ -179,13 +173,11 @@ func validateRefFragment(branch string) error {
 	return nil
 }
 
-// RenderIssueMetadata serializes IssueMetadata as a hidden HTML comment.
 func RenderIssueMetadata(value IssueMetadata) string {
 	encoded, _ := json.Marshal(value)
 	return fmt.Sprintf("<!-- dsh-task %s -->", encoded)
 }
 
-// ReplaceIssueMetadata replaces an existing dsh-task HTML comment inside body.
 func ReplaceIssueMetadata(body string, value IssueMetadata) (string, error) {
 	location := metadataPattern.FindStringIndex(body)
 	if location == nil {
@@ -194,7 +186,6 @@ func ReplaceIssueMetadata(body string, value IssueMetadata) (string, error) {
 	return body[:location[0]] + RenderIssueMetadata(value) + body[location[1]:], nil
 }
 
-// UpsertIssueMetadata updates an existing dsh-task comment or appends one at the end of body.
 func UpsertIssueMetadata(body string, value IssueMetadata) string {
 	if updated, err := ReplaceIssueMetadata(body, value); err == nil {
 		return updated
@@ -206,28 +197,23 @@ func UpsertIssueMetadata(body string, value IssueMetadata) string {
 	return trimmed + "\n\n" + RenderIssueMetadata(value)
 }
 
-// StripIssueMetadata removes the hidden dsh-task HTML comment from body for prompt rendering.
 func StripIssueMetadata(body string) string {
 	cleaned := metadataPattern.ReplaceAllString(body, "")
 	return strings.TrimSpace(cleaned)
 }
 
-// IsWorkerComment reports whether comment body was authored by the automation worker.
 func IsWorkerComment(body string) bool {
 	return strings.Contains(body, "<!-- dsh-worker -->")
 }
 
-// IsPRHandledComment reports whether comment body marks PR review feedback as processed.
 func IsPRHandledComment(body string) bool {
 	return strings.Contains(body, "<!-- dsh-pr-handled -->")
 }
 
-// IsProgressComment reports whether comment body is a live progress panel managed by the worker.
 func IsProgressComment(body string) bool {
 	return strings.Contains(body, "<!-- dsh-progress -->")
 }
 
-// RenderPRMetadata serializes PRMetadata as a hidden HTML comment for PR bodies.
 func RenderPRMetadata(value PRMetadata) string {
 	encoded, _ := json.Marshal(value)
 	return fmt.Sprintf("<!-- dsh-pr %s -->", encoded)
@@ -269,7 +255,6 @@ func ParsePRRisk(body string) (version.Level, bool) {
 	return version.Level(strings.ToLower(match[1])), true
 }
 
-// ValidateDecision checks that decision has well-formed unique questions and options.
 func ValidateDecision(decision Decision) error {
 	if len(decision.Questions) == 0 {
 		return fmt.Errorf("decision must contain at least one question")
@@ -306,7 +291,6 @@ func ValidateDecision(decision Decision) error {
 	return nil
 }
 
-// RenderDecisionComment renders decision questions into GitHub-flavored Markdown.
 func RenderDecisionComment(decision Decision) (string, error) {
 	if err := ValidateDecision(decision); err != nil {
 		return "", err

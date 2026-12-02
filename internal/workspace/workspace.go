@@ -18,14 +18,12 @@ import (
 
 var commitSHAPattern = regexp.MustCompile(`^[0-9a-fA-F]{6,40}$`)
 
-// Manager prepares and guards isolated git worktrees for issue tasks.
 type Manager struct {
 	Config    config.Config
 	Logger    *log.Logger
 	repoLocks sync.Map
 }
 
-// New creates a workspace Manager.
 func New(cfg config.Config, logger *log.Logger) *Manager {
 	if logger == nil {
 		logger = log.Default()
@@ -52,7 +50,6 @@ func ValidateBranchName(branch string) error {
 	return nil
 }
 
-// ValidateCommitSHA verifies that sha is a hex commit identifier.
 func ValidateCommitSHA(sha string) error {
 	if !commitSHAPattern.MatchString(sha) {
 		return fmt.Errorf("invalid commit sha %q: must be 6-40 hex characters", sha)
@@ -77,7 +74,6 @@ func ValidateRelativeSubpath(sub string) error {
 	return nil
 }
 
-// BaseRepoDir returns the shared local clone path for target.
 func (manager *Manager) BaseRepoDir(target config.RepoTarget) string {
 	if strings.TrimSpace(target.Workspace) != "" {
 		return filepath.Clean(target.Workspace)
@@ -88,12 +84,10 @@ func (manager *Manager) BaseRepoDir(target config.RepoTarget) string {
 	return filepath.Clean(manager.Config.Workspace)
 }
 
-// WorktreeDir returns the isolated per-issue worktree directory for target and issueNumber.
 func (manager *Manager) WorktreeDir(target config.RepoTarget, issueNumber int) string {
 	return manager.WorktreeDirForKey(target, fmt.Sprintf("issue-%d", issueNumber))
 }
 
-// WorktreeDirForKey returns the isolated worktree directory for target and a workspace key (e.g. issue-42 or pr-10).
 func (manager *Manager) WorktreeDirForKey(target config.RepoTarget, key string) string {
 	if strings.TrimSpace(target.WorktreeDir) != "" {
 		return filepath.Join(target.WorktreeDir, key)
@@ -110,7 +104,6 @@ func (manager *Manager) lockForBaseDir(baseDir string) *sync.Mutex {
 	return actual.(*sync.Mutex)
 }
 
-// EnsureBaseRepo clones the repository if missing, fetches origin, prunes stale worktrees, and detaches HEAD.
 func (manager *Manager) EnsureBaseRepo(ctx context.Context, target config.RepoTarget) (string, error) {
 	baseDir := manager.BaseRepoDir(target)
 	if strings.TrimSpace(baseDir) == "" || baseDir == "." {
@@ -180,7 +173,6 @@ func (manager *Manager) BaseFile(ctx context.Context, target config.RepoTarget, 
 	return []byte(out), true, nil
 }
 
-// PrepareWorktree creates a fresh per-issue worktree branched from origin/<target.BaseBranch>.
 func (manager *Manager) PrepareWorktree(ctx context.Context, target config.RepoTarget, issueNumber int, branch, upstreamSubmodule, upstreamCommit string) (string, error) {
 	if err := ValidateBranchName(branch); err != nil {
 		return "", err
@@ -233,7 +225,6 @@ func (manager *Manager) PrepareWorktree(ctx context.Context, target config.RepoT
 	return wtDir, nil
 }
 
-// PreparePRWorktree creates an isolated worktree checked out at an existing remote PR branch origin/<branch>.
 func (manager *Manager) PreparePRWorktree(ctx context.Context, target config.RepoTarget, prNumber int, branch string) (string, error) {
 	if err := ValidateBranchName(branch); err != nil {
 		return "", err
@@ -271,7 +262,6 @@ func (manager *Manager) PreparePRWorktree(ctx context.Context, target config.Rep
 	return wtDir, nil
 }
 
-// ResumeWorktree preserves an existing paused worktree or recreates it from origin/<branch> / base branch.
 func (manager *Manager) ResumeWorktree(ctx context.Context, target config.RepoTarget, issueNumber int, branch string) (string, error) {
 	if err := ValidateBranchName(branch); err != nil {
 		return "", err
@@ -320,12 +310,10 @@ func (manager *Manager) ResumeWorktree(ctx context.Context, target config.RepoTa
 	return wtDir, nil
 }
 
-// CleanupWorktree removes an issue's temporary worktree and prunes git metadata.
 func (manager *Manager) CleanupWorktree(ctx context.Context, target config.RepoTarget, issueNumber int) error {
 	return manager.cleanupWorktreeKey(ctx, target, fmt.Sprintf("issue-%d", issueNumber))
 }
 
-// CleanupPRWorktree removes a PR feedback temporary worktree and prunes git metadata.
 func (manager *Manager) CleanupPRWorktree(ctx context.Context, target config.RepoTarget, prNumber int) error {
 	return manager.cleanupWorktreeKey(ctx, target, fmt.Sprintf("pr-%d", prNumber))
 }
@@ -371,7 +359,6 @@ func (manager *Manager) syncSubmoduleIfPresent(ctx context.Context, wtDir string
 	return err
 }
 
-// DiffCheckIn runs git diff --check inside worktreeDir.
 func (manager *Manager) DiffCheckIn(ctx context.Context, worktreeDir string) (bool, string) {
 	result, err := execx.Run(ctx, manager.gitCommand(), []string{"diff", "--check"}, execx.Options{Dir: worktreeDir})
 	if err != nil {
@@ -380,7 +367,6 @@ func (manager *Manager) DiffCheckIn(ctx context.Context, worktreeDir string) (bo
 	return result.ExitCode == 0, strings.TrimSpace(result.Stdout + result.Stderr)
 }
 
-// DiffStatIn returns a compact diffstat against origin/<baseBranch> for PR summaries.
 func (manager *Manager) DiffStatIn(ctx context.Context, worktreeDir, baseBranch string) string {
 	if err := ValidateBranchName(baseBranch); err != nil {
 		return ""
@@ -392,7 +378,6 @@ func (manager *Manager) DiffStatIn(ctx context.Context, worktreeDir, baseBranch 
 	return strings.TrimSpace(result.Stdout)
 }
 
-// UpstreamSummaryIn returns a short oneline commit log for upstreamSubmodule changes compared to origin/<baseBranch>.
 func (manager *Manager) UpstreamSummaryIn(ctx context.Context, worktreeDir, upstreamSubmodule, baseBranch string) string {
 	if strings.TrimSpace(upstreamSubmodule) == "" {
 		return ""
@@ -430,7 +415,6 @@ func (manager *Manager) UpstreamSummaryIn(ctx context.Context, worktreeDir, upst
 	return strings.TrimSpace(showRes.Stdout)
 }
 
-// ValidateAndCommitIn cleans controlFiles, validates staged paths/sizes, and creates a commit.
 func (manager *Manager) ValidateAndCommitIn(ctx context.Context, worktreeDir, message string, controlFiles, forbiddenPaths []string, maxFileSize int64) (bool, error) {
 	for _, rel := range controlFiles {
 		trimmed := strings.TrimSpace(rel)
@@ -505,7 +489,6 @@ func matchesForbiddenPath(slashPath string, patterns []string) (bool, string) {
 	return false, ""
 }
 
-// PushBranchIn pushes branch from worktreeDir to origin.
 func (manager *Manager) PushBranchIn(ctx context.Context, worktreeDir, branch string) error {
 	if err := ValidateBranchName(branch); err != nil {
 		return err

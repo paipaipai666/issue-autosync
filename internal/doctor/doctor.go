@@ -18,7 +18,6 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/sandbox"
 )
 
-// Status represents the outcome severity of a preflight check.
 type Status string
 
 const (
@@ -27,25 +26,21 @@ const (
 	StatusFail Status = "fail"
 )
 
-// CheckResult holds the outcome of one diagnostic check.
 type CheckResult struct {
 	Name   string
 	Status Status
 	Detail string
 }
 
-// Options customizes preflight diagnostics.
 type Options struct {
 	SkipRemote bool
 	TestNotify bool
 }
 
-// Report aggregates all preflight check results.
 type Report struct {
 	Checks []CheckResult
 }
 
-// HasFailures reports whether any diagnostic check failed.
 func (r Report) HasFailures() bool {
 	for _, c := range r.Checks {
 		if c.Status == StatusFail {
@@ -55,7 +50,6 @@ func (r Report) HasFailures() bool {
 	return false
 }
 
-// FormatReport renders Report into a human-readable multi-line summary.
 func FormatReport(r Report) string {
 	var b strings.Builder
 	b.WriteString("issue-autosync doctor report\n")
@@ -79,7 +73,6 @@ func FormatReport(r Report) string {
 	return b.String()
 }
 
-// Run executes preflight environment checks against cfg.
 func Run(ctx context.Context, cfg config.Config, opts Options) Report {
 	var report Report
 	repos := cfg.EffectiveRepos()

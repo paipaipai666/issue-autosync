@@ -5,7 +5,6 @@ import (
 	"strings"
 )
 
-// Options holds legacy version-sync prompt parameters.
 type Options struct {
 	IssueNumber int
 	Current     string
@@ -13,13 +12,11 @@ type Options struct {
 	Commit      string
 }
 
-// ContinueOptions holds legacy resume prompt parameters.
 type ContinueOptions struct {
 	Options
 	Answers string
 }
 
-// TaskLogOptions holds legacy task-log prompt parameters.
 type TaskLogOptions struct {
 	IssueNumber int
 	Current     string
@@ -28,26 +25,22 @@ type TaskLogOptions struct {
 	Agent       string
 }
 
-// ReviewOptions holds legacy review prompt parameters.
 type ReviewOptions struct {
 	Options
 	BaseBranch string
 }
 
-// MaintainerNote captures a relevant maintainer comment from an issue thread.
 type MaintainerNote struct {
 	Author string
 	Body   string
 }
 
-// VerificationRecord is one deterministic gate command and the result the worker observed.
 type VerificationRecord struct {
 	Command  string
 	ExitCode int
 	Output   string
 }
 
-// TaskPromptOptions configures prompts for both general and version-sync task profiles.
 type TaskPromptOptions struct {
 	Mode               string
 	Repo               string
@@ -103,7 +96,6 @@ var defaultPstackInstructions = []string{
 	"9. Record every command you ran and its real outcome; the draft PR body quotes your recorded evidence instead of a bare pass claim.",
 }
 
-// Initial builds the legacy pstack initial prompt.
 func Initial(options Options) string {
 	return BuildInitial(TaskPromptOptions{
 		Mode:              "version-sync",
@@ -117,7 +109,6 @@ func Initial(options Options) string {
 	})
 }
 
-// Continue builds the legacy pstack continuation prompt.
 func Continue(options ContinueOptions) string {
 	return BuildContinue(TaskPromptOptions{
 		Mode:              "version-sync",
@@ -131,7 +122,6 @@ func Continue(options ContinueOptions) string {
 	})
 }
 
-// Review builds the legacy pstack review prompt.
 func Review(options ReviewOptions) string {
 	return BuildReview(TaskPromptOptions{
 		Mode:              "version-sync",
@@ -144,7 +134,6 @@ func Review(options ReviewOptions) string {
 	})
 }
 
-// TaskLog builds the legacy pstack task-log prompt.
 func TaskLog(options TaskLogOptions) string {
 	return BuildTaskLog(TaskPromptOptions{
 		Mode:              "version-sync",
@@ -157,7 +146,6 @@ func TaskLog(options TaskLogOptions) string {
 	})
 }
 
-// BuildInitial constructs the initial implementation prompt for general, version-sync, or investigate profiles.
 func BuildInitial(opts TaskPromptOptions) string {
 	role := "You are running an automated GitHub issue task in this repository."
 	if isInvestigate(opts.Mode) {
@@ -227,7 +215,6 @@ func BuildInitial(opts TaskPromptOptions) string {
 	return strings.Join(lines, "\n")
 }
 
-// BuildContinue constructs the continuation prompt after a maintainer replies to a decision request.
 func BuildContinue(opts TaskPromptOptions) string {
 	lines := []string{
 		"You are continuing an automated GitHub issue task in this repository.",
@@ -271,7 +258,6 @@ func BuildContinue(opts TaskPromptOptions) string {
 	return strings.Join(lines, "\n")
 }
 
-// RenderVerificationMarkdown renders recorded gate evidence as a pull-request section.
 func RenderVerificationMarkdown(records []VerificationRecord, maxLines int) string {
 	if len(records) == 0 {
 		return ""
@@ -337,7 +323,6 @@ func tailLines(value string, lines int) string {
 	return strings.Join(parts[len(parts)-lines:], "\n")
 }
 
-// BuildReview constructs the independent code-review prompt run over uncommitted changes.
 func BuildReview(opts TaskPromptOptions) string {
 	base := strings.TrimSpace(opts.BaseBranch)
 	if base == "" {
@@ -522,7 +507,6 @@ func BuildMergeReview(opts TaskPromptOptions) string {
 	return strings.Join(lines, "\n")
 }
 
-// BuildPRFeedback constructs the prompt for updating an existing automated PR after maintainer review feedback.
 func BuildPRFeedback(opts TaskPromptOptions) string {
 	base := strings.TrimSpace(opts.BaseBranch)
 	if base == "" {
@@ -571,7 +555,6 @@ func BuildPRFeedback(opts TaskPromptOptions) string {
 	return strings.Join(lines, "\n")
 }
 
-// BuildCIRepair constructs the prompt for repairing a failing remote CI check on the pushed branch.
 func BuildCIRepair(opts TaskPromptOptions) string {
 	lines := []string{
 		"You are fixing a failing remote CI check on an automated pull request.",
@@ -593,7 +576,6 @@ func BuildCIRepair(opts TaskPromptOptions) string {
 	return strings.Join(lines, "\n")
 }
 
-// BuildVerifyFix constructs a self-healing prompt when deterministic verification commands fail.
 func BuildVerifyFix(opts TaskPromptOptions) string {
 	lines := []string{
 		"You are fixing a post-review verification failure in an automated GitHub issue task.",
@@ -614,7 +596,6 @@ func BuildVerifyFix(opts TaskPromptOptions) string {
 	return strings.Join(lines, "\n")
 }
 
-// BuildTaskLog constructs the maintainer task-log prompt after implementation and verification complete.
 func BuildTaskLog(opts TaskPromptOptions) string {
 	agent := strings.TrimSpace(opts.Agent)
 	if agent == "" {

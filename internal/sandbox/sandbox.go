@@ -9,7 +9,6 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/config"
 )
 
-// PathStatFunc reports whether a filesystem path exists as a directory or regular file.
 type PathStatFunc func(path string) (isDir bool, isFile bool)
 
 func osPathStat(path string) (isDir bool, isFile bool) {
@@ -20,12 +19,10 @@ func osPathStat(path string) (isDir bool, isFile bool) {
 	return info.IsDir(), !info.IsDir()
 }
 
-// Wrap wraps command name and args with bubblewrap when configured and supported on the current OS.
 func Wrap(cfg config.Config, worktreeDir, name string, args []string) (string, []string, error) {
 	return wrapPlatform(cfg, worktreeDir, name, args)
 }
 
-// CheckAvailability reports whether bubblewrap isolation can run under cfg.
 func CheckAvailability(cfg config.SandboxConfig) (active bool, detail string, err error) {
 	return checkPlatformAvailability(cfg)
 }

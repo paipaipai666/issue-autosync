@@ -20,7 +20,6 @@ import (
 
 const maxWebhookBodyBytes int64 = 2 * 1024 * 1024
 
-// Runner defines the worker operations orchestrated by the serve daemon.
 type Runner interface {
 	AcquireHostLock() (*lock.Guard, bool, error)
 	RunSweepUnlocked(ctx context.Context) error
@@ -29,7 +28,6 @@ type Runner interface {
 	DispatchWebhookPRMergeUnlocked(ctx context.Context, repoName string, prNumber int) error
 }
 
-// Server runs the HTTP webhook listener alongside periodic reconciliation sweeps.
 type Server struct {
 	cfg           config.Config
 	runner        Runner
@@ -40,7 +38,6 @@ type Server struct {
 	sweepRunning  atomic.Bool
 }
 
-// New creates a Server configured from cfg.
 func New(cfg config.Config, runner Runner, logger *log.Logger) *Server {
 	if logger == nil {
 		logger = log.Default()
@@ -63,7 +60,6 @@ func New(cfg config.Config, runner Runner, logger *log.Logger) *Server {
 	}
 }
 
-// Handler returns the HTTP router exposing /healthz and the configured webhook endpoint.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealth)
@@ -71,7 +67,6 @@ func (s *Server) Handler() http.Handler {
 	return mux
 }
 
-// Run acquires the host lock, starts the HTTP webhook server and worker loop, and blocks until ctx cancels.
 func (s *Server) Run(ctx context.Context) error {
 	if s.runner == nil {
 		return errors.New("server runner is nil")

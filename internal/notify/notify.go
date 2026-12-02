@@ -27,7 +27,6 @@ const (
 	EventStaleRecovered = "stale_recovered"
 )
 
-// Event describes a lifecycle transition emitted by the worker.
 type Event struct {
 	Type        string    `json:"event"`
 	Repo        string    `json:"repo"`
@@ -40,12 +39,10 @@ type Event struct {
 	Timestamp   time.Time `json:"timestamp"`
 }
 
-// Sender dispatches status notifications.
 type Sender interface {
 	Notify(ctx context.Context, event Event) error
 }
 
-// Dispatcher sends HTTP webhook notifications across configured targets.
 type Dispatcher struct {
 	cfg        config.NotifyConfig
 	eventSet   map[string]bool
@@ -53,7 +50,6 @@ type Dispatcher struct {
 	Logger     *log.Logger
 }
 
-// New creates a Dispatcher for cfg.
 func New(cfg config.NotifyConfig, logger *log.Logger) *Dispatcher {
 	if logger == nil {
 		logger = log.Default()
@@ -70,7 +66,6 @@ func New(cfg config.NotifyConfig, logger *log.Logger) *Dispatcher {
 	}
 }
 
-// Notify formats and delivers event to every matching configured target.
 func (d *Dispatcher) Notify(ctx context.Context, event Event) error {
 	if d == nil || len(d.cfg.Targets) == 0 || !d.eventSet[event.Type] {
 		return nil

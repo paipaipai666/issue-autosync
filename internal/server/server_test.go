@@ -163,18 +163,15 @@ func TestWebhookSignatureAndEvents(t *testing.T) {
 		return rec
 	}
 
-	// Bad signature -> 401
 	if rec := send("ping", `{}`, "sha256=deadbeef"); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("bad sig status = %d, want 401", rec.Code)
 	}
 
-	// Valid ping -> 200 pong
 	pingBody := `{"zen":"keep it logically awesome"}`
 	if rec := send("ping", pingBody, signPayload(secret, []byte(pingBody))); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "pong") {
 		t.Fatalf("ping response = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Valid labeled issue -> 202 queued
 	issueBody := `{"action":"labeled","repository":{"full_name":"acme/backend"},"issue":{"number":12,"state":"open","labels":[{"name":"agent-task"}]},"label":{"name":"agent-task"}}`
 	if rec := send("issues", issueBody, signPayload(secret, []byte(issueBody))); rec.Code != http.StatusAccepted {
 		t.Fatalf("issues labeled status = %d %s, want 202", rec.Code, rec.Body.String())
@@ -186,7 +183,6 @@ func TestWebhookSignatureAndEvents(t *testing.T) {
 		t.Fatalf("worker comment should be ignored: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Maintainer comment on needs-human issue -> 202 queued
 	humanComment := `{"action":"created","repository":{"full_name":"acme/backend"},"issue":{"number":14,"state":"open","labels":[{"name":"needs-human"}]},"comment":{"body":"1A","author_association":"OWNER"}}`
 	if rec := send("issue_comment", humanComment, signPayload(secret, []byte(humanComment))); rec.Code != http.StatusAccepted {
 		t.Fatalf("human comment status = %d %s, want 202", rec.Code, rec.Body.String())
@@ -198,31 +194,26 @@ func TestWebhookSignatureAndEvents(t *testing.T) {
 		t.Fatalf("worker PR comment should be ignored: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Maintainer comment on open PR -> 202 queued as PR feedback
 	prComment := `{"action":"created","repository":{"full_name":"acme/backend"},"issue":{"number":14,"state":"open","pull_request":{"url":"x"},"labels":[]},"comment":{"body":"Please rename this variable.","author_association":"OWNER"}}`
 	if rec := send("issue_comment", prComment, signPayload(secret, []byte(prComment))); rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"kind":"pr"`) {
 		t.Fatalf("maintainer PR comment should queue pr task: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Cross-repo fork PR review -> 200 ignored
 	forkReview := `{"action":"submitted","repository":{"full_name":"acme/backend"},"pull_request":{"number":15,"state":"open","head":{"repo":{"full_name":"someone/backend"}}},"review":{"state":"changes_requested","body":"Fix","author_association":"OWNER"}}`
 	if rec := send("pull_request_review", forkReview, signPayload(secret, []byte(forkReview))); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "ignored") {
 		t.Fatalf("fork PR review should be ignored: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Same-repo PR changes_requested review -> 202 queued
 	prReview := `{"action":"submitted","repository":{"full_name":"acme/backend"},"pull_request":{"number":16,"state":"open","head":{"repo":{"full_name":"acme/backend"}}},"review":{"state":"changes_requested","body":"Add unit tests.","author_association":"MEMBER"}}`
 	if rec := send("pull_request_review", prReview, signPayload(secret, []byte(prReview))); rec.Code != http.StatusAccepted {
 		t.Fatalf("same-repo PR review status = %d %s, want 202", rec.Code, rec.Body.String())
 	}
 
-	// Inline PR review comment -> 202 queued
 	inlineComment := `{"action":"created","repository":{"full_name":"acme/backend"},"pull_request":{"number":17,"state":"open","head":{"repo":{"full_name":"acme/backend"}}},"comment":{"body":"Handle nil pointer","author_association":"COLLABORATOR"}}`
 	if rec := send("pull_request_review_comment", inlineComment, signPayload(secret, []byte(inlineComment))); rec.Code != http.StatusAccepted {
 		t.Fatalf("inline PR review comment status = %d %s, want 202", rec.Code, rec.Body.String())
 	}
 
-	// Health endpoint check
 	hReq := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	hRec := httptest.NewRecorder()
 	handler.ServeHTTP(hRec, hReq)

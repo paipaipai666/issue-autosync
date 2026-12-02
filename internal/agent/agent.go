@@ -17,12 +17,10 @@ type Runner interface {
 	SessionID(output string) string
 }
 
-// New creates the default configured Runner.
 func New(cfg config.Config) (Runner, error) {
 	return NewForAgent(cfg, cfg.Agent)
 }
 
-// NewForAgent creates a Runner for the explicitly specified agent name.
 func NewForAgent(cfg config.Config, agentName string) (Runner, error) {
 	switch agentName {
 	case "dsh":

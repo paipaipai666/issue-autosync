@@ -23,19 +23,16 @@ func (s *syncFileWriter) Write(p []byte) (int, error) {
 	return s.file.Write(p)
 }
 
-// Logger writes structured logs to both a per-issue log file and stdout.
 type Logger struct {
 	file   *os.File
 	writer *syncFileWriter
 	logger *log.Logger
 }
 
-// New opens a per-issue log file with 0600 permissions inside dir.
 func New(dir string, issueNumber int) (*Logger, error) {
 	return NewForRepo(dir, "", issueNumber)
 }
 
-// NewForRepo opens a repo-scoped per-issue log file with 0600 permissions inside dir.
 func NewForRepo(dir, repo string, issueNumber int) (*Logger, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create log directory: %w", err)
@@ -58,7 +55,6 @@ func NewForRepo(dir, repo string, issueNumber int) (*Logger, error) {
 	}, nil
 }
 
-// Printf logs a formatted line to the log file and stdout.
 func (logger *Logger) Printf(format string, args ...any) {
 	logger.logger.Printf(format, args...)
 }
@@ -71,12 +67,10 @@ func (logger *Logger) Writer() io.Writer {
 	return logger.writer
 }
 
-// Close closes the underlying log file.
 func (logger *Logger) Close() error {
 	return logger.file.Close()
 }
 
-// CleanupOldLogs removes top-level issue-*.log files in dir older than retentionDays.
 func CleanupOldLogs(dir string, retentionDays int, now time.Time) (int, error) {
 	if retentionDays <= 0 || strings.TrimSpace(dir) == "" {
 		return 0, nil

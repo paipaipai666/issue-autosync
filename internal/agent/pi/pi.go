@@ -17,12 +17,10 @@ type Runner struct {
 	cfg config.Config
 }
 
-// New creates a pi Runner.
 func New(cfg config.Config) *Runner {
 	return &Runner{cfg: cfg}
 }
 
-// Name returns the adapter name.
 func (runner *Runner) Name() string {
 	return "pi"
 }
@@ -58,7 +56,6 @@ func (runner *Runner) args(taskPrompt string) []string {
 	return args
 }
 
-// SessionID extracts a session identifier if emitted in JSONL output.
 func (runner *Runner) SessionID(output string) string {
 	for _, line := range strings.Split(output, "\n") {
 		var event struct {

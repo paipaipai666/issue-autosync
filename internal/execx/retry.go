@@ -35,7 +35,6 @@ var transientSubstrings = []string{
 	"connection closed by remote host",
 }
 
-// IsTransientError reports whether err looks like a temporary network, rate-limit, or upstream 5xx failure.
 func IsTransientError(err error) bool {
 	if err == nil {
 		return false
@@ -52,7 +51,6 @@ func IsTransientError(err error) bool {
 	return false
 }
 
-// RetryTransient retries fn with exponential backoff while IsTransientError(err) is true and ctx is active.
 func RetryTransient(ctx context.Context, maxAttempts int, baseDelay time.Duration, fn func() error) error {
 	if maxAttempts <= 1 {
 		return fn()

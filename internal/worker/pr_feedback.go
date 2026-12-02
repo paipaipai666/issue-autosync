@@ -166,7 +166,6 @@ func fallbackAuthor(login string) string {
 	return trimmed
 }
 
-// DispatchWebhookPRUnlocked inspects an open PR and applies any unhandled maintainer review feedback.
 func (worker *Worker) DispatchWebhookPRUnlocked(ctx context.Context, repoName string, prNumber int) error {
 	if prNumber <= 0 {
 		return nil
@@ -183,8 +182,6 @@ func (worker *Worker) DispatchWebhookPRUnlocked(ctx context.Context, repoName st
 	return worker.ProcessTargetPRFeedback(ctx, target, pr)
 }
 
-// ProcessTargetPRFeedback checks out the PR branch, applies unhandled maintainer review feedback,
-// re-runs review and verification gates, pushes updates, and marks feedback handled.
 func (worker *Worker) ProcessTargetPRFeedback(ctx context.Context, target config.RepoTarget, pr gh.PullRequest) error {
 	if pr.IsCrossRepository || !strings.EqualFold(strings.TrimSpace(pr.State), "open") {
 		return nil

@@ -14,17 +14,14 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/execx"
 )
 
-// Label represents a GitHub label on an issue.
 type Label struct {
 	Name string `json:"name"`
 }
 
-// User represents a GitHub user login.
 type User struct {
 	Login string `json:"login"`
 }
 
-// Issue represents a GitHub issue fetched via gh CLI.
 type Issue struct {
 	Number    int     `json:"number"`
 	Title     string  `json:"title"`
@@ -36,7 +33,6 @@ type Issue struct {
 	URL       string  `json:"url"`
 }
 
-// Comment represents an issue comment from the GitHub REST API.
 type Comment struct {
 	Body              string `json:"body"`
 	AuthorAssociation string `json:"author_association"`
@@ -46,7 +42,6 @@ type Comment struct {
 	} `json:"user"`
 }
 
-// PullRequest represents a GitHub pull request.
 type PullRequest struct {
 	Number            int      `json:"number"`
 	URL               string   `json:"url"`
@@ -68,14 +63,12 @@ type PullRequest struct {
 	Files             []PRFile `json:"files"`
 }
 
-// PRFile is one changed file in a pull request.
 type PRFile struct {
 	Path      string `json:"path"`
 	Additions int    `json:"additions"`
 	Deletions int    `json:"deletions"`
 }
 
-// PRReview represents a submitted pull request review.
 type PRReview struct {
 	ID                int64  `json:"id"`
 	State             string `json:"state"`
@@ -85,7 +78,6 @@ type PRReview struct {
 	User              User   `json:"user"`
 }
 
-// PRReviewComment represents an inline review comment on a pull request diff.
 type PRReviewComment struct {
 	ID                int64  `json:"id"`
 	Path              string `json:"path"`
@@ -96,7 +88,6 @@ type PRReviewComment struct {
 	User              User   `json:"user"`
 }
 
-// Client wraps gh CLI commands for a specific owner/repo.
 type Client struct {
 	Repo        string
 	Command     string
@@ -106,7 +97,6 @@ type Client struct {
 	RetryDelay  time.Duration
 }
 
-// New creates a GitHub CLI client.
 func New(repo, command string, dryRun bool, logger *log.Logger) *Client {
 	if command == "" {
 		command = "gh"
@@ -124,14 +114,12 @@ func New(repo, command string, dryRun bool, logger *log.Logger) *Client {
 	}
 }
 
-// ForRepo returns a shallow copy of the client targeting repo.
 func (client *Client) ForRepo(repo string) *Client {
 	clone := *client
 	clone.Repo = repo
 	return &clone
 }
 
-// ListIssues lists open issues carrying label.
 func (client *Client) ListIssues(ctx context.Context, label string) ([]Issue, error) {
 	output, err := client.text(ctx, "issue", "list", "--repo", client.Repo, "--state", "open", "--label", label, "--json", "number,title,body,labels,createdAt,url,author", "--limit", "100")
 	if err != nil {
@@ -144,7 +132,6 @@ func (client *Client) ListIssues(ctx context.Context, label string) ([]Issue, er
 	return issues, nil
 }
 
-// ViewIssue fetches a single issue by number.
 func (client *Client) ViewIssue(ctx context.Context, number int) (Issue, error) {
 	output, err := client.text(ctx, "issue", "view", strconv.Itoa(number), "--repo", client.Repo, "--json", "number,title,body,labels,state,url,author")
 	if err != nil {
@@ -157,7 +144,6 @@ func (client *Client) ViewIssue(ctx context.Context, number int) (Issue, error) 
 	return issue, nil
 }
 
-// IssueAuthorAssociation fetches the author_association field of an issue via REST API.
 func (client *Client) IssueAuthorAssociation(ctx context.Context, number int) (string, error) {
 	output, err := client.text(ctx, "api", fmt.Sprintf("repos/%s/issues/%d", client.Repo, number))
 	if err != nil {
@@ -177,12 +163,10 @@ func (client *Client) Comments(ctx context.Context, number int) ([]Comment, erro
 	return fetchSlurpedPages[Comment](ctx, client, fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", client.Repo, number), "comments")
 }
 
-// PRReviews fetches all reviews submitted on pull request number.
 func (client *Client) PRReviews(ctx context.Context, number int) ([]PRReview, error) {
 	return fetchSlurpedPages[PRReview](ctx, client, fmt.Sprintf("repos/%s/pulls/%d/reviews?per_page=100", client.Repo, number), "pr reviews")
 }
 
-// PRReviewComments fetches all inline review comments on pull request number.
 func (client *Client) PRReviewComments(ctx context.Context, number int) ([]PRReviewComment, error) {
 	return fetchSlurpedPages[PRReviewComment](ctx, client, fmt.Sprintf("repos/%s/pulls/%d/comments?per_page=100", client.Repo, number), "pr review comments")
 }
@@ -211,7 +195,6 @@ func fetchSlurpedPages[T any](ctx context.Context, client *Client, endpoint, lab
 	return items, nil
 }
 
-// EditLabels adds and removes labels on an issue.
 func (client *Client) EditLabels(ctx context.Context, number int, add, remove []string) error {
 	args := []string{"issue", "edit", strconv.Itoa(number), "--repo", client.Repo}
 	for _, label := range add {
@@ -231,7 +214,6 @@ func (client *Client) EditLabels(ctx context.Context, number int, add, remove []
 	return err
 }
 
-// EditIssueBody updates the issue body by piping content via stdin (--body-file -).
 func (client *Client) EditIssueBody(ctx context.Context, number int, body string) error {
 	args := []string{"issue", "edit", strconv.Itoa(number), "--repo", client.Repo, "--body-file", "-"}
 	if client.DryRun {
@@ -242,7 +224,6 @@ func (client *Client) EditIssueBody(ctx context.Context, number int, body string
 	return err
 }
 
-// EditPullRequestBody replaces the body of pull request number.
 func (client *Client) EditPullRequestBody(ctx context.Context, number int, body string) error {
 	args := []string{"pr", "edit", strconv.Itoa(number), "--repo", client.Repo, "--body-file", "-"}
 	if client.DryRun {
@@ -253,7 +234,6 @@ func (client *Client) EditPullRequestBody(ctx context.Context, number int, body 
 	return err
 }
 
-// Comment posts a worker-marked comment to an issue via stdin (--body-file -).
 func (client *Client) Comment(ctx context.Context, number int, body string) error {
 	body = strings.TrimRight(body, "\n") + "\n\n<!-- dsh-worker -->"
 	if client.DryRun {
@@ -264,7 +244,6 @@ func (client *Client) Comment(ctx context.Context, number int, body string) erro
 	return err
 }
 
-// CreateCommentWithID posts a worker-marked comment and returns its GitHub comment ID.
 func (client *Client) CreateCommentWithID(ctx context.Context, number int, body string) (int64, error) {
 	body = strings.TrimRight(body, "\n") + "\n\n<!-- dsh-worker -->"
 	if client.DryRun {
@@ -288,7 +267,6 @@ func (client *Client) CreateCommentWithID(ctx context.Context, number int, body 
 	return created.ID, nil
 }
 
-// UpdateComment updates an existing issue or PR comment in place via PATCH.
 func (client *Client) UpdateComment(ctx context.Context, commentID int64, body string) error {
 	if commentID <= 0 {
 		return nil
@@ -318,7 +296,6 @@ func marshalCommentBody(body string) (string, error) {
 	return strings.TrimRight(buf.String(), "\n"), nil
 }
 
-// Close closes an issue.
 func (client *Client) Close(ctx context.Context, number int) error {
 	if client.DryRun {
 		client.Logger.Printf("[dry-run] gh issue close %d", number)
@@ -328,8 +305,6 @@ func (client *Client) Close(ctx context.Context, number int) error {
 	return err
 }
 
-// FindDraftPR returns an existing open PR for the head branch if present.
-// CheckRun is one GitHub check run attached to a commit.
 type CheckRun struct {
 	Name       string `json:"name"`
 	Status     string `json:"status"`
@@ -337,14 +312,12 @@ type CheckRun struct {
 	DetailsURL string `json:"details_url"`
 }
 
-// WorkflowRun is one GitHub Actions workflow run.
 type WorkflowRun struct {
 	DatabaseID   int64  `json:"databaseId"`
 	WorkflowName string `json:"workflowName"`
 	Conclusion   string `json:"conclusion"`
 }
 
-// CheckRuns lists the check runs GitHub attached to a commit.
 func (client *Client) CheckRuns(ctx context.Context, sha string) ([]CheckRun, error) {
 	output, err := client.text(ctx, "api", fmt.Sprintf("repos/%s/commits/%s/check-runs?per_page=100", client.Repo, sha))
 	if err != nil {
@@ -359,7 +332,6 @@ func (client *Client) CheckRuns(ctx context.Context, sha string) ([]CheckRun, er
 	return payload.CheckRuns, nil
 }
 
-// FailedRunLog returns the failed-step log tail of the newest failing workflow run on a branch.
 func (client *Client) FailedRunLog(ctx context.Context, branch string, maxLines int) string {
 	output, err := client.text(ctx, "run", "list", "--repo", client.Repo, "--branch", branch, "--limit", "5", "--json", "databaseId,conclusion,workflowName")
 	if err != nil {
@@ -400,7 +372,6 @@ func (client *Client) FindDraftPR(ctx context.Context, head string) (*PullReques
 	return &prs[0], nil
 }
 
-// ListOpenPRs lists open pull requests in the repository.
 func (client *Client) ListOpenPRs(ctx context.Context) ([]PullRequest, error) {
 	output, err := client.text(ctx, "pr", "list", "--repo", client.Repo, "--state", "open", "--limit", "100", "--json", "number,url,title,body,isDraft,isCrossRepository,headRefName,baseRefName,state,headRefOid,mergeable,mergeStateStatus,reviewDecision,author,labels,mergedAt")
 	if err != nil {
@@ -413,7 +384,6 @@ func (client *Client) ListOpenPRs(ctx context.Context) ([]PullRequest, error) {
 	return prs, nil
 }
 
-// ViewPR fetches details for pull request number.
 func (client *Client) ViewPR(ctx context.Context, number int) (PullRequest, error) {
 	output, err := client.text(ctx, "pr", "view", strconv.Itoa(number), "--repo", client.Repo, "--json", "number,url,title,body,isDraft,isCrossRepository,headRefName,baseRefName,state,headRefOid,mergeable,mergeStateStatus,reviewDecision,author,labels,mergedAt,changedFiles,files")
 	if err != nil {
@@ -426,7 +396,6 @@ func (client *Client) ViewPR(ctx context.Context, number int) (PullRequest, erro
 	return pr, nil
 }
 
-// MarkPRReady moves a draft pull request to ready for review.
 func (client *Client) MarkPRReady(ctx context.Context, number int) error {
 	if client.DryRun {
 		client.Logger.Printf("[dry-run] gh pr ready %d --repo %s", number, client.Repo)
@@ -464,7 +433,6 @@ func (client *Client) MergePR(ctx context.Context, number int, sha, method strin
 	return err
 }
 
-// PRHasLabel reports whether pull request pr currently carries label.
 func PRHasLabel(pr PullRequest, label string) bool {
 	if strings.TrimSpace(label) == "" {
 		return true
@@ -477,7 +445,6 @@ func PRHasLabel(pr PullRequest, label string) bool {
 	return false
 }
 
-// CreateDraftPR opens a new draft pull request, supplying body via stdin (--body-file -).
 func (client *Client) CreateDraftPR(ctx context.Context, base, head, title, body string) (PullRequest, error) {
 	if client.DryRun {
 		client.Logger.Printf("[dry-run] gh pr create --draft --base %s --head %s --title %s", base, head, title)
@@ -491,7 +458,6 @@ func (client *Client) CreateDraftPR(ctx context.Context, base, head, title, body
 	return PullRequest{Number: prNumber(url), URL: url}, nil
 }
 
-// HasLabel reports whether issue currently has label.
 func HasLabel(issue Issue, label string) bool {
 	for _, item := range issue.Labels {
 		if item.Name == label {

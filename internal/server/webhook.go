@@ -26,7 +26,6 @@ func VerifySignature(secret string, payload []byte, signatureHeader string) bool
 	return hmac.Equal(gotSig, mac.Sum(nil))
 }
 
-// ParseWebhookEvent inspects a verified GitHub webhook payload and decides whether to enqueue a task.
 func ParseWebhookEvent(cfg config.Config, eventType string, payload []byte) (IssueTaskKey, bool, bool, error) {
 	switch strings.TrimSpace(eventType) {
 	case "ping":

@@ -17,12 +17,10 @@ type Runner struct {
 	cfg config.Config
 }
 
-// New creates a dsh Runner.
 func New(cfg config.Config) *Runner {
 	return &Runner{cfg: cfg}
 }
 
-// Name returns the adapter name.
 func (runner *Runner) Name() string {
 	return "dsh"
 }
@@ -66,7 +64,6 @@ func (runner *Runner) args(taskPrompt, session string) []string {
 	return args
 }
 
-// SessionID extracts the emitted DSH session ID from JSONL stdout.
 func (runner *Runner) SessionID(output string) string {
 	for _, line := range strings.Split(output, "\n") {
 		var event struct {

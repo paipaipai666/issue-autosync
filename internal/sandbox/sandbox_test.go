@@ -82,7 +82,6 @@ func TestWrapOffAndAuto(t *testing.T) {
 		t.Fatalf("Wrap(off) = %q, %v, %v", name, args, err)
 	}
 
-	// On non-Linux, mode=bwrap errors and mode=auto falls back cleanly.
 	if runtime.GOOS != "linux" {
 		if _, _, err := Wrap(config.Config{Sandbox: config.SandboxConfig{Mode: "bwrap"}}, "/wt", "dsh", nil); err == nil {
 			t.Fatal("expected Wrap(bwrap) to fail on non-Linux")

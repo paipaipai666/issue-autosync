@@ -2,7 +2,6 @@ package version
 
 import "strings"
 
-// Level is the blast radius of a version change.
 type Level string
 
 const (
@@ -11,10 +10,8 @@ const (
 	LevelMajor Level = "major"
 )
 
-// String returns the level as it appears in a `risk:` label and in a PR body.
 func (level Level) String() string { return string(level) }
 
-// Less orders levels by blast radius: patch < minor < major.
 func (level Level) Less(other Level) bool { return rank(level) < rank(other) }
 
 func rank(level Level) int {

@@ -20,7 +20,6 @@ func configureProcessGroup(cmd *exec.Cmd) {
 	}
 }
 
-// ShellCommand returns the OS shell executable and arguments for running a shell script.
 func ShellCommand(script string) (string, []string) {
 	return "sh", []string{"-c", script}
 }

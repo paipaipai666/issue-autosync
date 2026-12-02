@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// ErrLeaseHeld means another worker owns the lease for this issue.
 var ErrLeaseHeld = errors.New("issue lease is held by another worker")
 
 // ErrLeaseRejected marks a push the remote refused, so callers can re-read the
@@ -31,7 +30,6 @@ type Lease struct {
 	Deadline time.Time
 }
 
-// LeaseRef names the ref that holds the claim for one issue.
 func LeaseRef(issueNumber int) string {
 	return fmt.Sprintf("refs/heads/auto/lease/issue-%d", issueNumber)
 }
@@ -46,12 +44,10 @@ func NewLeaseNonce() string {
 	return hex.EncodeToString(buf)
 }
 
-// RenderLeaseMessage is the commit message that carries the lease payload.
 func RenderLeaseMessage(owner, nonce string, deadline time.Time) string {
 	return fmt.Sprintf("lease owner=%s nonce=%s deadline=%s", owner, nonce, deadline.UTC().Format(time.RFC3339))
 }
 
-// ParseLeaseMessage reads a lease payload back out of a commit message.
 func ParseLeaseMessage(message string) (Lease, error) {
 	lease := Lease{}
 	for _, field := range strings.Fields(message) {
@@ -78,7 +74,6 @@ func ParseLeaseMessage(message string) (Lease, error) {
 	return lease, nil
 }
 
-// Expired reports whether the lease deadline has passed at now.
 func (lease Lease) Expired(now time.Time) bool {
 	return !lease.Deadline.IsZero() && now.After(lease.Deadline)
 }
@@ -127,7 +122,6 @@ func (manager *Manager) AcquireLease(ctx context.Context, dir string, issueNumbe
 	return lease, true, nil
 }
 
-// ReadLease fetches the lease ref and returns its payload.
 func (manager *Manager) ReadLease(ctx context.Context, dir, ref string) (Lease, error) {
 	if err := manager.fetchRef(ctx, dir, ref); err != nil {
 		return Lease{}, err

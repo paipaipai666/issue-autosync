@@ -7,15 +7,11 @@ import (
 )
 
 const (
-	// TaskKindIssue dispatches webhook-triggered issue runs or resumes.
 	TaskKindIssue = "issue"
-	// TaskKindPR dispatches webhook-triggered PR review feedback runs.
-	TaskKindPR = "pr"
-	// TaskKindMerge dispatches the pull-request review and merge pipeline.
+	TaskKindPR    = "pr"
 	TaskKindMerge = "merge"
 )
 
-// IssueTaskKey uniquely identifies a queued repository issue or PR feedback task.
 type IssueTaskKey struct {
 	Kind        string
 	Repo        string
@@ -33,7 +29,6 @@ type TaskQueue struct {
 	wakeCh   chan struct{}
 }
 
-// NewTaskQueue creates a bounded deduplicated TaskQueue.
 func NewTaskQueue(capacity int) *TaskQueue {
 	if capacity <= 0 {
 		capacity = 128
@@ -76,7 +71,6 @@ func (q *TaskQueue) Enqueue(item IssueTaskKey) (bool, bool) {
 	return true, false
 }
 
-// Pop removes and returns the oldest queued task and marks it in-flight, or false if empty.
 func (q *TaskQueue) Pop() (IssueTaskKey, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -103,7 +97,6 @@ func (q *TaskQueue) Pop() (IssueTaskKey, bool) {
 	return item, true
 }
 
-// Complete marks an in-flight task finished and re-enqueues a trailing webhook event if one arrived.
 func (q *TaskQueue) Complete(item IssueTaskKey) {
 	item.Kind = normalizeKind(item.Kind)
 
@@ -125,14 +118,12 @@ func (q *TaskQueue) Complete(item IssueTaskKey) {
 	}
 }
 
-// Len returns the number of queued items waiting for execution.
 func (q *TaskQueue) Len() int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return len(q.items)
 }
 
-// Wake returns a channel signaled whenever new items are available.
 func (q *TaskQueue) Wake() <-chan struct{} {
 	return q.wakeCh
 }

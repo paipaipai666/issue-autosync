@@ -905,7 +905,6 @@ func TestGeneralIssueEndToEnd(t *testing.T) {
 		t.Fatalf("Run() error = %v", err)
 	}
 
-	// Verify agent env stripped host GH_TOKEN and received maintainer notes + in-repo verify command hint.
 	if len(ag.calls) != 6 { // impl, three narrow reviews, apply-review, task-log
 		t.Fatalf("expected 6 agent calls, got %d", len(ag.calls))
 	}
@@ -983,7 +982,6 @@ func TestNeedsHumanPauseAndResumeAcrossConcurrentIssue(t *testing.T) {
 		},
 	}
 
-	// First sweep: Issue #1 pauses on needs-human, Issue #2 completes & cleans up.
 	if err := w.Run(context.Background()); err != nil {
 		t.Fatalf("first Run() error = %v", err)
 	}
@@ -994,13 +992,11 @@ func TestNeedsHumanPauseAndResumeAcrossConcurrentIssue(t *testing.T) {
 		t.Fatalf("Issue #2 should have completed and cleaned up: labels=%+v cleaned=%v", fakeGH.issues[2].Labels, ws.cleaned[2])
 	}
 
-	// Maintainer answers Issue #1's decision question.
 	fakeGH.comments[1] = append(fakeGH.comments[1], gh.Comment{
 		Body:              "1A",
 		AuthorAssociation: "OWNER",
 	})
 
-	// Second sweep: resumes Issue #1 with preserved worktree & saved session.
 	if err := w.Run(context.Background()); err != nil {
 		t.Fatalf("second Run() error = %v", err)
 	}

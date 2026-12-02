@@ -10,14 +10,12 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/version"
 )
 
-// Check is one check run attached to the reviewed head commit.
 type Check struct {
 	Name       string
 	Status     string
 	Conclusion string
 }
 
-// File is one changed file in the pull request.
 type File struct {
 	Path      string
 	Additions int
@@ -60,7 +58,6 @@ type Decision struct {
 	Reasons []string
 }
 
-// Blocked reports whether at least one deterministic condition failed.
 func (decision Decision) Blocked() bool { return !decision.Allow }
 
 // Evaluate applies the merge policy. Every failing rule is collected so one
@@ -173,7 +170,6 @@ func Evaluate(policy Policy, snap Snapshot) Decision {
 	return Decision{Allow: len(reasons) == 0, Reasons: reasons}
 }
 
-// RenderReasons formats a decision for a pull request comment.
 func RenderReasons(reasons []string) string {
 	if len(reasons) == 0 {
 		return "- none"
