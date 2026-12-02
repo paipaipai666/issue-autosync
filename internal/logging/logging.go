@@ -67,6 +67,14 @@ func (logger *Logger) Writer() io.Writer {
 	return logger.writer
 }
 
+// Path returns the log file path, so a run record can point at its own log.
+func (logger *Logger) Path() string {
+	if logger == nil || logger.file == nil {
+		return ""
+	}
+	return logger.file.Name()
+}
+
 func (logger *Logger) Close() error {
 	return logger.file.Close()
 }

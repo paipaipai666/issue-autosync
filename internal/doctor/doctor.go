@@ -88,6 +88,7 @@ func Run(ctx context.Context, cfg config.Config, opts Options) Report {
 	report.Checks = append(report.Checks, checkAgentBinaries(cfg, repos))
 	report.Checks = append(report.Checks, checkSandbox(cfg.Sandbox))
 	report.Checks = append(report.Checks, checkAutomergeConfig(repos))
+	report.Checks = append(report.Checks, checkPanel(cfg))
 
 	if !opts.SkipRemote {
 		report.Checks = append(report.Checks, checkGHAuth(ctx, ghCmd))
@@ -122,6 +123,20 @@ func checkConfig(cfg config.Config, repos []config.RepoTarget) CheckResult {
 		Name:   "config",
 		Status: StatusOK,
 		Detail: fmt.Sprintf("%d repo(s), max_concurrency=%d, sandbox=%s", len(repos), cfg.EffectiveMaxConcurrency(), mode),
+	}
+}
+
+func checkPanel(cfg config.Config) CheckResult {
+	if !cfg.Panel.Enabled {
+		return CheckResult{Name: "panel", Status: StatusOK, Detail: "disabled"}
+	}
+	if err := cfg.Panel.Validate(); err != nil {
+		return CheckResult{Name: "panel", Status: StatusFail, Detail: err.Error()}
+	}
+	return CheckResult{
+		Name:   "panel",
+		Status: StatusOK,
+		Detail: fmt.Sprintf("enabled, user=%s, session_ttl=%s, run_retention_days=%d", cfg.Panel.User, cfg.Panel.SessionTTL, cfg.Panel.RunRetentionDays),
 	}
 }
 

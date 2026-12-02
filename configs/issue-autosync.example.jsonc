@@ -50,6 +50,16 @@
     "queue_size": 128
   },
 
+  // Read-only web panel served on the same listener under /panel.
+  // Credentials come from the env file, never from this JSONC file:
+  //   AUTOSYNC_PANEL_USER, AUTOSYNC_PANEL_PASSWORD_HASH (issue-autosync panel-passwd),
+  //   AUTOSYNC_PANEL_SECRET (HMAC key for the session cookie).
+  "panel": {
+    "enabled": false,
+    "session_ttl": "12h",
+    "run_retention_days": 30
+  },
+
   // Outbound status notifications (Feishu, Slack, Discord, Telegram, or Generic JSON)
   "notify": {
     "events": ["needs_human", "failed", "stale_recovered"],

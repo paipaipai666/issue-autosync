@@ -45,3 +45,37 @@ func TestArgsExcludesGitDir(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageReadsLastReportedTotals(t *testing.T) {
+	output := `{"type":"turn","usage":{"input":50,"output":10,"totalTokens":60}}
+{"type":"turn","usage":{"input":50,"output":10,"totalTokens":60}}`
+	usage, ok := (&Runner{}).Usage(output)
+	if !ok || usage.Total != 60 {
+		t.Fatalf("Usage() = %+v, ok = %v; want the last cumulative total", usage, ok)
+	}
+}
+
+func TestUsageReadsNestedMessageUsage(t *testing.T) {
+	output := `{"type":"message","message":{"usage":{"input":5,"output":1,"totalTokens":6,"cost":{"total":0.0001}}}}`
+	usage, ok := (&Runner{}).Usage(output)
+	if !ok || usage.Total != 6 || usage.CostUSD != 0.0001 {
+		t.Fatalf("Usage() = %+v, ok = %v", usage, ok)
+	}
+}
+
+func TestUsageAbsent(t *testing.T) {
+	if _, ok := (&Runner{}).Usage(`{"type":"status"}`); ok {
+		t.Fatal("Usage() invented usage for a stream without usage")
+	}
+}
+
+func TestUsageReadsDSHStepEndShape(t *testing.T) {
+	line := `{"type":"status","phase":"step_end","turn":1,"step":58,"usage":{"inputTokens":487,"outputTokens":195,"totalTokens":74282,"cacheReadTokens":73600}}`
+	usage, ok := (&Runner{}).Usage(line)
+	if !ok {
+		t.Fatal("Usage() reported no usage for a real dsh step_end event")
+	}
+	if usage.Input != 487 || usage.Output != 195 || usage.Total != 74282 || usage.CacheRead != 73600 {
+		t.Fatalf("Usage() = %+v", usage)
+	}
+}

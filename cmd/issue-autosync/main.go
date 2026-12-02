@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/paipaipai666/issue-autosync/internal/config"
 	"github.com/paipaipai666/issue-autosync/internal/doctor"
+	"github.com/paipaipai666/issue-autosync/internal/panel"
 	"github.com/paipaipai666/issue-autosync/internal/server"
 	"github.com/paipaipai666/issue-autosync/internal/tasklog"
 	"github.com/paipaipai666/issue-autosync/internal/worker"
@@ -51,9 +53,23 @@ func main() {
 	}
 
 	switch subcommand {
-	case "", "run", "serve", "doctor", "task-log-report":
+	case "", "run", "serve", "doctor", "task-log-report", "panel-passwd":
 	default:
-		log.Fatalf("unknown command %q (supported: run, serve, doctor, task-log-report)", subcommand)
+		log.Fatalf("unknown command %q (supported: run, serve, doctor, task-log-report, panel-passwd)", subcommand)
+	}
+
+	if subcommand == "panel-passwd" {
+		fmt.Fprint(os.Stderr, "panel password: ")
+		line, readErr := bufio.NewReader(os.Stdin).ReadString('\n')
+		password := strings.TrimSpace(line)
+		if password == "" {
+			if readErr != nil {
+				log.Fatalf("read password: %v", readErr)
+			}
+			log.Fatal("empty password")
+		}
+		fmt.Printf("AUTOSYNC_PANEL_PASSWORD_HASH=%s\n", panel.HashPassword(password, 0))
+		return
 	}
 
 	cfg, err := config.LoadWithPath(*configPath)
@@ -98,6 +114,9 @@ func main() {
 	}
 
 	if subcommand == "serve" || *serveFlag {
+		if err := cfg.Panel.Validate(); err != nil {
+			log.Fatalf("panel: %v", err)
+		}
 		srv := server.New(cfg, workerClient, log.Default())
 		if err := srv.Run(ctx); err != nil {
 			log.Fatalf("issue-autosync serve: %v", err)

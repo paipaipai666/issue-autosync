@@ -16,7 +16,14 @@ import (
 
 	"github.com/paipaipai666/issue-autosync/internal/config"
 	"github.com/paipaipai666/issue-autosync/internal/lock"
+	"github.com/paipaipai666/issue-autosync/internal/panel"
+	"github.com/paipaipai666/issue-autosync/internal/runlog"
 )
+
+// liveSource is implemented by a runner that publishes its in-process runs.
+type liveSource interface {
+	LiveRuns() *runlog.Live
+}
 
 const maxWebhookBodyBytes int64 = 2 * 1024 * 1024
 
@@ -36,6 +43,7 @@ type Server struct {
 	started       time.Time
 	activeWorkers atomic.Int32
 	sweepRunning  atomic.Bool
+	panel         http.Handler
 }
 
 func New(cfg config.Config, runner Runner, logger *log.Logger) *Server {
@@ -51,19 +59,55 @@ func New(cfg config.Config, runner Runner, logger *log.Logger) *Server {
 	if cfg.Server.QueueSize <= 0 {
 		cfg.Server.QueueSize = 128
 	}
-	return &Server{
+	srv := &Server{
 		cfg:     cfg,
 		runner:  runner,
 		queue:   NewTaskQueue(cfg.Server.QueueSize),
 		logger:  logger,
 		started: time.Now(),
 	}
+	srv.panel = srv.newPanel(runner)
+	return srv
 }
 
+func (s *Server) newPanel(runner Runner) http.Handler {
+	if !s.cfg.Panel.Enabled {
+		return nil
+	}
+	auth, err := panel.NewAuth(panel.AuthOptions{
+		User: s.cfg.Panel.User, PasswordHash: s.cfg.Panel.PasswordHash, Secret: s.cfg.Panel.Secret,
+		TTL: s.cfg.Panel.SessionTTL, LoginLimit: 5, LoginWindow: 5 * time.Minute,
+	})
+	if err != nil {
+		s.logger.Printf("panel disabled: %v", err)
+		return nil
+	}
+	var live *runlog.Live
+	if source, ok := runner.(liveSource); ok {
+		live = source.LiveRuns()
+	}
+	return panel.New(panel.Options{
+		Auth: auth, LogDir: s.cfg.LogDir, Repos: s.cfg.EffectiveRepos(), Profiles: s.cfg.Profiles,
+		Live: live, RunRetentionDays: s.cfg.Panel.RunRetentionDays,
+		Stats: func() panel.Stats {
+			return panel.Stats{
+				QueueDepth:     s.queue.Len(),
+				ActiveWorkers:  int(s.activeWorkers.Load()),
+				MaxConcurrency: s.cfg.EffectiveMaxConcurrency(),
+				Uptime:         time.Since(s.started),
+			}
+		},
+	})
+}
+
+// Handler returns the HTTP router exposing /healthz, the webhook endpoint, and the panel.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc(s.cfg.Server.WebhookPath, s.handleWebhook)
+	if s.panel != nil {
+		mux.Handle("/panel/", s.panel)
+	}
 	return mux
 }
 

@@ -8,6 +8,7 @@ import (
 	"github.com/paipaipai666/issue-autosync/internal/agent/pi"
 	"github.com/paipaipai666/issue-autosync/internal/config"
 	"github.com/paipaipai666/issue-autosync/internal/execx"
+	"github.com/paipaipai666/issue-autosync/internal/runlog"
 )
 
 // Runner executes a coding agent prompt inside an isolated workspace.
@@ -15,6 +16,7 @@ type Runner interface {
 	Name() string
 	Run(ctx context.Context, prompt, session string, options execx.Options) (execx.Result, error)
 	SessionID(output string) string
+	Usage(output string) (runlog.Usage, bool)
 }
 
 func New(cfg config.Config) (Runner, error) {

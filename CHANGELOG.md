@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Read-only web panel on `serve` at `/panel`: overview (queue, workers, today's tokens, a 14-day token chart, status split), run history, run detail with step timeline and log tails, and a workflow graph per repo route. It is disabled by default and requires `AUTOSYNC_PANEL_USER`, `AUTOSYNC_PANEL_PASSWORD_HASH` (generate with `issue-autosync panel-passwd`), and `AUTOSYNC_PANEL_SECRET`; login is PBKDF2-verified, rate-limited per address, and the session cookie is HMAC-signed.
+- Run history in `log_dir/runs/YYYY-MM-DD.jsonl` (append-only, 30-day default retention): one event per run, step, and reported token usage. A run without a finish event shows as `interrupted`.
+- The `pi` adapter runs with `--mode json` and reports token usage per message. The `dsh` adapter reads the usage block on `status`/`step_end` events (`inputTokens`, `outputTokens`, `totalTokens`, `cacheReadTokens`, with `totalTokens` cumulative), verified against dsh 0.2.2-rc.5 production logs. Token totals appear only when the agent reports them.
+- Overview charts: daily token usage for the last 14 days, and the run status split as a stacked bar plus legend. Workflow page: average step duration per node with the slowest node accented. All charts are server-rendered SVG/HTML.
+- `issue-autosync panel-passwd` prints an `AUTOSYNC_PANEL_PASSWORD_HASH` line for the env file.
+
+### Changed
+
+- The workflow executor passes each node's path to its runtime, so recorded steps name their position (`repair/gate`) and attempt.
+- Built-in node expansion moved to `internal/effective`, shared by the worker and the panel so a displayed workflow matches the one that runs.
+
 ## 0.6.0
 
 ### Added

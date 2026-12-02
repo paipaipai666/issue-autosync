@@ -421,6 +421,80 @@ func TestRejectsBadSandboxMode(t *testing.T) {
 	}
 }
 
+func TestPanelCredentialsComeFromEnv(t *testing.T) {
+	env := func(key string) string {
+		switch key {
+		case "AUTOSYNC_PANEL_ENABLED":
+			return "1"
+		case "AUTOSYNC_PANEL_USER":
+			return "ops"
+		case "AUTOSYNC_PANEL_PASSWORD_HASH":
+			return "pbkdf2-sha256$1$c2FsdA==$aGFzaA=="
+		case "AUTOSYNC_PANEL_SECRET":
+			return "cookie-secret"
+		default:
+			return ""
+		}
+	}
+	cfg, err := LoadFromEnv(env)
+	if err != nil {
+		t.Fatalf("LoadFromEnv: %v", err)
+	}
+	panel := cfg.Panel
+	if !panel.Enabled || panel.User != "ops" || panel.Secret != "cookie-secret" {
+		t.Fatalf("panel = %+v", panel)
+	}
+	if panel.SessionTTL != 12*time.Hour || panel.RunRetentionDays != 30 {
+		t.Fatalf("panel defaults = %v / %d", panel.SessionTTL, panel.RunRetentionDays)
+	}
+	if err := panel.Validate(); err != nil {
+		t.Fatalf("Validate() = %v", err)
+	}
+}
+
+func TestPanelRefusesEnabledWithoutCredentials(t *testing.T) {
+	panel := PanelConfig{Enabled: true, SessionTTL: time.Hour, RunRetentionDays: 30}
+	err := panel.Validate()
+	if err == nil {
+		t.Fatal("Validate() accepted an enabled panel without credentials")
+	}
+	for _, key := range []string{"AUTOSYNC_PANEL_USER", "AUTOSYNC_PANEL_PASSWORD_HASH", "AUTOSYNC_PANEL_SECRET"} {
+		if !strings.Contains(err.Error(), key) {
+			t.Fatalf("error %q does not name %s", err, key)
+		}
+	}
+}
+
+func TestPanelFileOverridesEnabledAndRetention(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "panel.jsonc")
+	content := `{
+		"panel": { "enabled": true, "session_ttl": "6h", "run_retention_days": 7 },
+		"repos": [{ "repo": "acme/demo", "routes": [{ "label": "triage", "profile": "investigate" }] }]
+	}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := func(key string) string {
+		switch key {
+		case "AUTOSYNC_PANEL_USER":
+			return "ops"
+		case "AUTOSYNC_PANEL_PASSWORD_HASH":
+			return "hash"
+		case "AUTOSYNC_PANEL_SECRET":
+			return "secret"
+		}
+		return ""
+	}
+	cfg, err := LoadFile(cfgPath, env)
+	if err != nil {
+		t.Fatalf("LoadFile: %v", err)
+	}
+	if !cfg.Panel.Enabled || cfg.Panel.SessionTTL != 6*time.Hour || cfg.Panel.RunRetentionDays != 7 {
+		t.Fatalf("panel = %+v", cfg.Panel)
+	}
+}
+
 func TestLoadFileAutomergePolicy(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "automerge.jsonc")
