@@ -420,3 +420,79 @@ func TestRejectsBadSandboxMode(t *testing.T) {
 		t.Fatal("expected invalid sandbox mode error")
 	}
 }
+
+func TestLoadFileAutomergePolicy(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "automerge.jsonc")
+	content := `{
+		"repos": [{
+			"repo": "acme/backend",
+			"base_branch": "main",
+			"routes": [{"label": "agent-task", "profile": "general"}],
+			"automerge": {
+				"mode": "observe",
+				"max_risk": "minor",
+				"require_label": "ship-it",
+				"merge_method": "merge",
+				"max_files": 12,
+				"max_lines": 400,
+				"forbidden_paths": [".github/"],
+				"recheck": false,
+				"review": true,
+				"review_agent": "pi",
+				"max_per_run": 2
+			}
+		}]
+	}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFile(cfgPath, nil)
+	if err != nil {
+		t.Fatalf("LoadFile() error = %v", err)
+	}
+	got := cfg.Repos[0].Automerge
+	if !got.Enabled() || got.Enforcing() {
+		t.Fatalf("mode = %q, want observe", got.Mode)
+	}
+	if got.MaxRisk != "minor" || got.RequireLabel != "ship-it" || got.MergeMethod != "merge" {
+		t.Fatalf("unexpected policy: %+v", got)
+	}
+	if got.MaxFiles != 12 || got.MaxLines != 400 || got.MaxPerRun != 2 {
+		t.Fatalf("unexpected limits: %+v", got)
+	}
+	if got.Recheck || !got.Review || got.ReviewAgent != "pi" || !reflect.DeepEqual(got.ForbiddenPaths, []string{".github/"}) {
+		t.Fatalf("unexpected switches: %+v", got)
+	}
+}
+
+func TestLoadFileAutomergeDefaultsToOff(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "off.jsonc")
+	content := `{"repos":[{"repo":"acme/backend","routes":[{"label":"agent-task","profile":"general"}]}]}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFile(cfgPath, nil)
+	if err != nil {
+		t.Fatalf("LoadFile() error = %v", err)
+	}
+	if cfg.Repos[0].Automerge.Enabled() {
+		t.Fatalf("automerge enabled without a config block: %+v", cfg.Repos[0].Automerge)
+	}
+	if cfg.Repos[0].Automerge.MaxRisk != "patch" || cfg.Repos[0].Automerge.MergeMethod != "squash" {
+		t.Fatalf("unexpected defaults: %+v", cfg.Repos[0].Automerge)
+	}
+}
+
+func TestLoadFileRejectsUnsafeAutomergeRisk(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "major.jsonc")
+	content := `{"repos":[{"repo":"acme/backend","routes":[{"label":"agent-task","profile":"general"}],"automerge":{"mode":"enforce","max_risk":"major"}}]}`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFile(cfgPath, nil); err == nil {
+		t.Fatal("LoadFile accepted max_risk major")
+	}
+}

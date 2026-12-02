@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0
+
+### Added
+
+- Per-repository `automerge` pipeline with `off` (default), `observe`, and `enforce` modes. It only considers worker-created pull requests carrying the opt-in `require_label`, at or below `max_risk` (`patch` by default; `major` is rejected at load time), within the file, line, and `forbidden_paths` limits. It refuses forks, a different base branch, a maintainer `CHANGES_REQUESTED` review, a linked issue that is still running, pending or failed check runs, and unhandled maintainer review comments.
+- The merge review runs in a fresh worktree at the pull request's `headRefOid`, re-runs the profile's `verify_commands` (unless `recheck: false`), and audits the committed diff with one agent using the existing `<findings>` contract. High and medium findings block; low findings are posted; unreadable findings and a reviewer that edits the tree block.
+- `gh pr merge --<method> --match-head-commit <sha>` is the final fence. A push between review and merge makes GitHub reject the merge. The worker never passes `--admin`.
+- The verdict is recorded per head commit as `<!-- dsh-merge sha=<sha> verdict=<...> -->`, so a new commit re-reviews and an unchanged commit is not reviewed twice. PR labels `auto-merge-blocked` and `auto-merged` mirror the outcome.
+- `serve` handles `pull_request` and `check_suite` webhooks; the sweep lists open PRs with the opt-in label, so timer-only deployments work without new webhooks.
+- `doctor` checks the opt-in label, the repository's merge method, and branch protection. A required approving review is a hard failure for `enforce`, because the worker's token is the PR author and GitHub does not allow self-approval.
+- The draft PR body stores the risk tier in `<!-- dsh-pr ... -->` metadata; `metadata.ParsePRRisk` also reads the visible `- Risk:` line from older PRs.
+
 ## 0.5.10
 
 ### Fixed

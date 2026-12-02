@@ -3,6 +3,8 @@ package metadata
 import (
 	"strings"
 	"testing"
+
+	"github.com/paipaipai666/issue-autosync/internal/version"
 )
 
 func TestParseIssueMetadata(t *testing.T) {
@@ -131,5 +133,23 @@ func TestPRMetadataAndMarkers(t *testing.T) {
 	}
 	if !IsProgressComment("progress\n<!-- dsh-progress -->") {
 		t.Fatal("expected IsProgressComment true")
+	}
+}
+
+func TestParsePRRisk(t *testing.T) {
+	body := "Automated task for issue #4.\n\n- Risk: minor\n\n<!-- dsh-pr {\"issue\":4,\"profile\":\"general\",\"risk\":\"minor\"} -->"
+	level, ok := ParsePRRisk(body)
+	if !ok || level != version.LevelMinor {
+		t.Fatalf("ParsePRRisk() = %q, %v", level, ok)
+	}
+
+	legacy := "Automated task for issue #4.\n\n- Risk: major\n"
+	level, ok = ParsePRRisk(legacy)
+	if !ok || level != version.LevelMajor {
+		t.Fatalf("ParsePRRisk(legacy) = %q, %v", level, ok)
+	}
+
+	if _, ok := ParsePRRisk("no risk here"); ok {
+		t.Fatal("ParsePRRisk accepted a body without a risk")
 	}
 }

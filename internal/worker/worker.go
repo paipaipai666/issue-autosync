@@ -62,6 +62,8 @@ type RepoGitHub interface {
 	ViewPR(ctx context.Context, number int) (gh.PullRequest, error)
 	PRReviews(ctx context.Context, number int) ([]gh.PRReview, error)
 	PRReviewComments(ctx context.Context, number int) ([]gh.PRReviewComment, error)
+	MarkPRReady(ctx context.Context, number int) error
+	MergePR(ctx context.Context, number int, sha, method string) error
 }
 
 // WorkspaceController abstracts isolated git worktree operations for testability.
@@ -160,6 +162,7 @@ func (worker *Worker) RunSweepUnlocked(ctx context.Context) error {
 	}
 
 	var tasks []func() error
+	var mergeTasks []func() error
 	limitReached := func() bool {
 		return worker.Config.MaxIssuesPerRun > 0 && len(tasks) >= worker.Config.MaxIssuesPerRun
 	}
@@ -226,42 +229,75 @@ func (worker *Worker) RunSweepUnlocked(ctx context.Context) error {
 			}
 		}
 
-		if !limitReached() {
-			openPRs, prErr := ghClient.ListOpenPRs(ctx)
-			if prErr != nil {
-				log.Printf("warning: list open PRs for %s: %v", target.Repo, prErr)
-			} else {
-				sort.Slice(openPRs, func(i, j int) bool { return openPRs[i].Number < openPRs[j].Number })
-				for _, pr := range openPRs {
-					if limitReached() {
-						break
-					}
-					if pr.IsCrossRepository {
-						continue
-					}
-					_, prof, _, ok := worker.resolvePRProfile(target, pr)
-					if !ok || !prof.ShouldAllowPRFeedback() {
-						continue
-					}
-					_, hasFeedback, fbErr := worker.fetchUnhandledPRFeedback(ctx, ghClient, pr)
-					if fbErr != nil {
-						log.Printf("warning: check PR #%d feedback for %s: %v", pr.Number, target.Repo, fbErr)
-						continue
-					}
-					if !hasFeedback {
-						continue
-					}
-					t := target
-					p := pr
-					tasks = append(tasks, func() error {
-						return worker.ProcessTargetPRFeedback(ctx, t, p)
-					})
-				}
+		openPRs, prErr := ghClient.ListOpenPRs(ctx)
+		if prErr != nil {
+			log.Printf("warning: list open PRs for %s: %v", target.Repo, prErr)
+			continue
+		}
+		sort.Slice(openPRs, func(i, j int) bool { return openPRs[i].Number < openPRs[j].Number })
+		busyPRs := make(map[int]bool)
+		for _, pr := range openPRs {
+			if limitReached() {
+				break
 			}
+			if pr.IsCrossRepository {
+				continue
+			}
+			_, prof, _, ok := worker.resolvePRProfile(target, pr)
+			if !ok || !prof.ShouldAllowPRFeedback() {
+				continue
+			}
+			_, hasFeedback, fbErr := worker.fetchUnhandledPRFeedback(ctx, ghClient, pr)
+			if fbErr != nil {
+				log.Printf("warning: check PR #%d feedback for %s: %v", pr.Number, target.Repo, fbErr)
+				busyPRs[pr.Number] = true
+				continue
+			}
+			if !hasFeedback {
+				continue
+			}
+			busyPRs[pr.Number] = true
+			t := target
+			p := pr
+			tasks = append(tasks, func() error {
+				return worker.ProcessTargetPRFeedback(ctx, t, p)
+			})
+		}
+
+		if !target.Automerge.Enabled() {
+			continue
+		}
+		mergeCap := target.Automerge.MaxPerRun
+		if mergeCap <= 0 {
+			mergeCap = 3
+		}
+		queued := 0
+		for _, pr := range openPRs {
+			if queued >= mergeCap {
+				break
+			}
+			if busyPRs[pr.Number] || pr.IsCrossRepository {
+				continue
+			}
+			if !gh.PRHasLabel(pr, target.Automerge.RequireLabel) {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(pr.BaseRefName), strings.TrimSpace(target.BaseBranch)) {
+				continue
+			}
+			t := target
+			p := pr
+			mergeTasks = append(mergeTasks, func() error {
+				return worker.ProcessTargetPRMerge(ctx, t, p.Number)
+			})
+			queued++
 		}
 	}
 
-	return worker.runConcurrentTasks(ctx, tasks)
+	if err := worker.runConcurrentTasks(ctx, tasks); err != nil {
+		return err
+	}
+	return worker.runConcurrentTasks(ctx, mergeTasks)
 }
 
 func (worker *Worker) runConcurrentTasks(ctx context.Context, tasks []func() error) error {
@@ -1360,7 +1396,8 @@ func (worker *Worker) renderIssuePRBody(ctx context.Context, target config.RepoT
 	if strings.TrimSpace(issue.URL) != "" {
 		fmt.Fprintf(&body, "- Issue: %s\n", issue.URL)
 	}
-	fmt.Fprintf(&body, "- Risk: %s\n", taskRisk(issue, meta))
+	risk := taskRisk(issue, meta)
+	fmt.Fprintf(&body, "- Risk: %s\n", risk)
 	if len(evidence) > 0 {
 		body.WriteString("\n" + prompt.RenderVerificationMarkdown(evidence, 25))
 	} else if len(profile.VerifyCommands) > 0 {
@@ -1377,11 +1414,12 @@ func (worker *Worker) renderIssuePRBody(ctx context.Context, target config.RepoT
 	if stat := worker.Workspace.DiffStatIn(ctx, wtDir, target.BaseBranch); stat != "" {
 		fmt.Fprintf(&body, "\n### Diff summary\n\n```\n%s\n```\n", stat)
 	}
-	body.WriteString("\nThis PR was created as a draft by issue-autosync. Review and merge manually.")
+	body.WriteString("\nThis PR was created as a draft by issue-autosync. Review and merge manually unless this repository has the automerge pipeline enabled.")
 	body.WriteString("\n\n" + metadata.RenderPRMetadata(metadata.PRMetadata{
 		Issue:   issue.Number,
 		Profile: meta.Profile,
 		Branch:  branch,
+		Risk:    risk.String(),
 	}))
 
 	return body.String()

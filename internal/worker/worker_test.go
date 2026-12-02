@@ -111,6 +111,8 @@ type fakeRepoGH struct {
 	failedRunLog   string
 	callsOrder     []string
 	prBody         string
+	mergeSHA       string
+	mergeMethod    string
 }
 
 func newFakeRepoGH() *fakeRepoGH {
@@ -167,33 +169,51 @@ func (f *fakeRepoGH) Comments(_ context.Context, number int) ([]gh.Comment, erro
 func (f *fakeRepoGH) EditLabels(_ context.Context, number int, add, remove []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	iss, ok := f.issues[number]
-	if !ok {
-		return fmt.Errorf("issue #%d not found", number)
-	}
-	rmSet := make(map[string]bool, len(remove))
-	for _, r := range remove {
-		rmSet[r] = true
-	}
-	var kept []gh.Label
-	have := make(map[string]bool)
-	for _, l := range iss.Labels {
-		if rmSet[l.Name] {
-			continue
+	apply := func(labels []gh.Label) []gh.Label {
+		rmSet := make(map[string]bool, len(remove))
+		for _, r := range remove {
+			rmSet[r] = true
 		}
-		if !have[l.Name] {
-			kept = append(kept, l)
-			have[l.Name] = true
+		var kept []gh.Label
+		have := make(map[string]bool)
+		for _, l := range labels {
+			if rmSet[l.Name] {
+				continue
+			}
+			if !have[l.Name] {
+				kept = append(kept, l)
+				have[l.Name] = true
+			}
+		}
+		for _, a := range add {
+			if !have[a] {
+				kept = append(kept, gh.Label{Name: a})
+				have[a] = true
+			}
+		}
+		return kept
+	}
+	if iss, ok := f.issues[number]; ok {
+		iss.Labels = apply(iss.Labels)
+		f.issues[number] = iss
+		return nil
+	}
+	found := false
+	for i := range f.openPRs {
+		if f.openPRs[i].Number == number {
+			f.openPRs[i].Labels = apply(f.openPRs[i].Labels)
+			found = true
 		}
 	}
-	for _, a := range add {
-		if !have[a] {
-			kept = append(kept, gh.Label{Name: a})
-			have[a] = true
+	for i := range f.prs {
+		if f.prs[i].Number == number {
+			f.prs[i].Labels = apply(f.prs[i].Labels)
+			found = true
 		}
 	}
-	iss.Labels = kept
-	f.issues[number] = iss
+	if !found {
+		return fmt.Errorf("issue or pull request #%d not found", number)
+	}
 	return nil
 }
 
@@ -342,6 +362,60 @@ func (f *fakeRepoGH) ViewPR(_ context.Context, number int) (gh.PullRequest, erro
 	return gh.PullRequest{}, fmt.Errorf("PR #%d not found", number)
 }
 
+func (f *fakeRepoGH) MarkPRReady(_ context.Context, number int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.callsOrder = append(f.callsOrder, "mark-ready")
+	found := false
+	for i := range f.openPRs {
+		if f.openPRs[i].Number == number {
+			f.openPRs[i].IsDraft = false
+			f.openPRs[i].MergeStateStatus = "CLEAN"
+			found = true
+		}
+	}
+	for i := range f.prs {
+		if f.prs[i].Number == number {
+			f.prs[i].IsDraft = false
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("PR #%d not found", number)
+	}
+	return nil
+}
+
+func (f *fakeRepoGH) MergePR(_ context.Context, number int, sha, method string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.callsOrder = append(f.callsOrder, "merge")
+	f.mergeSHA = sha
+	f.mergeMethod = method
+	merge := func(pr *gh.PullRequest) error {
+		if pr.HeadRefOID != sha {
+			return fmt.Errorf("head mismatch: %s", pr.HeadRefOID)
+		}
+		if pr.IsDraft {
+			return fmt.Errorf("cannot merge a draft")
+		}
+		pr.State = "MERGED"
+		pr.MergedAt = "2026-12-02T00:00:00Z"
+		return nil
+	}
+	for i := range f.openPRs {
+		if f.openPRs[i].Number == number {
+			return merge(&f.openPRs[i])
+		}
+	}
+	for i := range f.prs {
+		if f.prs[i].Number == number {
+			return merge(&f.prs[i])
+		}
+	}
+	return fmt.Errorf("PR #%d not found", number)
+}
+
 func (f *fakeRepoGH) PRReviews(_ context.Context, number int) ([]gh.PRReview, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -367,6 +441,7 @@ type fakeWorkspace struct {
 	committed          map[int]bool
 	prCommitted        map[int]bool
 	setupHook          func(issueNumber int, wtDir string)
+	prSetupHook        func(prNumber int, wtDir string)
 	diffStatVal        string
 	upstreamSummaryVal string
 	leaseHeld          bool
@@ -429,7 +504,11 @@ func (w *fakeWorkspace) PreparePRWorktree(_ context.Context, _ config.RepoTarget
 	w.mu.Lock()
 	w.prWorktrees[prNumber] = dir
 	delete(w.prCleaned, prNumber)
+	hook := w.prSetupHook
 	w.mu.Unlock()
+	if hook != nil {
+		hook(prNumber, dir)
+	}
 	return dir, nil
 }
 

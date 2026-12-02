@@ -257,3 +257,33 @@ func TestCommentLifecycleAndPRQueries(t *testing.T) {
 		t.Fatalf("ListOpenPRs() = %+v, %v", prs, err)
 	}
 }
+
+func TestMergePRFencesTheReviewedHeadCommit(t *testing.T) {
+	recordFile := filepath.Join(t.TempDir(), "call.json")
+	t.Setenv("GO_WANT_GH_HELPER", "1")
+	t.Setenv("GH_HELPER_RECORD_FILE", recordFile)
+	t.Setenv("GH_HELPER_STDOUT", "")
+
+	client := New("owner/repo", os.Args[0], false, nil)
+	sha := strings.Repeat("a", 40)
+	if err := client.MergePR(context.Background(), 7, sha, "squash"); err != nil {
+		t.Fatalf("MergePR() error = %v", err)
+	}
+	rec := readRecordedCall(t, recordFile)
+	joined := strings.Join(rec.Args, " ")
+	for _, want := range []string{"pr merge 7", "--repo owner/repo", "--squash", "--match-head-commit " + sha} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("MergePR args %q missing %q", joined, want)
+		}
+	}
+	if strings.Contains(joined, "--admin") {
+		t.Fatalf("MergePR must never bypass branch protection: %q", joined)
+	}
+}
+
+func TestMergePRRejectsAnUnknownMethod(t *testing.T) {
+	client := New("owner/repo", "gh", false, nil)
+	if err := client.MergePR(context.Background(), 7, strings.Repeat("a", 40), "octopus"); err == nil {
+		t.Fatal("MergePR accepted an unsupported merge method")
+	}
+}

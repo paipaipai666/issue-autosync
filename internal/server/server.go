@@ -26,6 +26,7 @@ type Runner interface {
 	RunSweepUnlocked(ctx context.Context) error
 	DispatchWebhookIssueUnlocked(ctx context.Context, repoName string, issueNumber int) error
 	DispatchWebhookPRUnlocked(ctx context.Context, repoName string, prNumber int) error
+	DispatchWebhookPRMergeUnlocked(ctx context.Context, repoName string, prNumber int) error
 }
 
 // Server runs the HTTP webhook listener alongside periodic reconciliation sweeps.
@@ -165,9 +166,12 @@ func (s *Server) dispatchQueueItem(ctx context.Context, item IssueTaskKey) {
 	defer s.queue.Complete(item)
 
 	var err error
-	if normalizeKind(item.Kind) == TaskKindPR {
+	switch normalizeKind(item.Kind) {
+	case TaskKindPR:
 		err = s.runner.DispatchWebhookPRUnlocked(ctx, item.Repo, item.IssueNumber)
-	} else {
+	case TaskKindMerge:
+		err = s.runner.DispatchWebhookPRMergeUnlocked(ctx, item.Repo, item.IssueNumber)
+	default:
 		err = s.runner.DispatchWebhookIssueUnlocked(ctx, item.Repo, item.IssueNumber)
 	}
 	if err != nil && ctx.Err() == nil {

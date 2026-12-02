@@ -134,7 +134,31 @@
       "routes": [
         { "label": "agent-fix", "profile": "go-bugfix" },
         { "label": "investigate", "profile": "investigate" }
-      ]
+      ],
+
+      // Separate review-and-merge pipeline. Off by default: an existing
+      // deployment never starts merging PRs after an upgrade.
+      // observe runs the full review and comments "would merge"; enforce
+      // also merges, always fenced by --match-head-commit.
+      "automerge": {
+        "mode": "observe",
+        "max_risk": "patch",
+        // A PR only enters the pipeline with this label. Create the label in
+        // GitHub first; adding it is the per-PR human opt-in.
+        "require_label": "automerge",
+        "merge_method": "squash",
+        "max_files": 40,
+        "max_lines": 1500,
+        "forbidden_paths": [".github/workflows/", "CODEOWNERS"],
+        // Re-run the profile's verify_commands against the reviewed commit.
+        "recheck": true,
+        // Run one independent agent review of the committed diff.
+        "review": true,
+        // Optional: review with a different backend than the implementer.
+        // Empty uses the profile's agent.
+        "review_agent": "",
+        "max_per_run": 3
+      }
     }
   ]
 }

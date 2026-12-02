@@ -57,6 +57,10 @@ func (r *fakeRunner) DispatchWebhookPRUnlocked(ctx context.Context, repoName str
 	return r.recordDispatch(ctx, IssueTaskKey{Kind: TaskKindPR, Repo: repoName, IssueNumber: prNumber})
 }
 
+func (r *fakeRunner) DispatchWebhookPRMergeUnlocked(ctx context.Context, repoName string, prNumber int) error {
+	return r.recordDispatch(ctx, IssueTaskKey{Kind: TaskKindMerge, Repo: repoName, IssueNumber: prNumber})
+}
+
 func (r *fakeRunner) recordDispatch(ctx context.Context, key IssueTaskKey) error {
 	if r.dispatchFn != nil {
 		if err := r.dispatchFn(ctx, key); err != nil {
@@ -358,5 +362,46 @@ func TestServerConcurrentWebhookWorkers(t *testing.T) {
 	}
 	if maxSeen.Load() < 2 {
 		t.Fatalf("expected maxSeen concurrent workers >= 2, got %d", maxSeen.Load())
+	}
+}
+
+func TestParsePullRequestMergeEvents(t *testing.T) {
+	cfg := testServerConfig(t, "")
+	target := cfg.Repos[0]
+	target.Automerge = config.AutomergeConfig{Mode: "enforce", RequireLabel: "automerge", MaxRisk: "patch"}
+	cfg.Repos = []config.RepoTarget{target}
+
+	base := `{"action":"synchronize","repository":{"full_name":"acme/backend"},"pull_request":{"number":21,"state":"open","labels":[{"name":"automerge"}],"base":{"ref":"main"},"head":{"sha":"abc","repo":{"full_name":"acme/backend"}}}}`
+	key, queued, ignored, err := ParseWebhookEvent(cfg, "pull_request", []byte(base))
+	if err != nil || ignored || !queued || key.Kind != TaskKindMerge || key.IssueNumber != 21 {
+		t.Fatalf("pull_request merge event = %+v queued=%v ignored=%v err=%v", key, queued, ignored, err)
+	}
+
+	withoutLabel := `{"action":"synchronize","repository":{"full_name":"acme/backend"},"pull_request":{"number":22,"state":"open","labels":[],"base":{"ref":"main"},"head":{"sha":"abc","repo":{"full_name":"acme/backend"}}}}`
+	if _, queued, _, _ := ParseWebhookEvent(cfg, "pull_request", []byte(withoutLabel)); queued {
+		t.Fatal("pull request without the opt-in label was queued")
+	}
+
+	otherLabel := `{"action":"labeled","repository":{"full_name":"acme/backend"},"pull_request":{"number":23,"state":"open","labels":[{"name":"automerge"}],"base":{"ref":"main"},"head":{"sha":"abc","repo":{"full_name":"acme/backend"}}},"label":{"name":"documentation"}}`
+	if _, queued, _, _ := ParseWebhookEvent(cfg, "pull_request", []byte(otherLabel)); queued {
+		t.Fatal("an unrelated label event was queued")
+	}
+
+	fork := `{"action":"synchronize","repository":{"full_name":"acme/backend"},"pull_request":{"number":24,"state":"open","labels":[{"name":"automerge"}],"base":{"ref":"main"},"head":{"sha":"abc","repo":{"full_name":"someone/backend"}}}}`
+	if _, queued, _, _ := ParseWebhookEvent(cfg, "pull_request", []byte(fork)); queued {
+		t.Fatal("fork pull request was queued")
+	}
+
+	suite := `{"action":"completed","repository":{"full_name":"acme/backend"},"check_suite":{"head_sha":"abc","conclusion":"success","pull_requests":[{"number":25,"state":"open","base":{"ref":"main"},"head":{"sha":"abc","repo":{"full_name":"acme/backend"}}}]}}`
+	key, queued, ignored, err = ParseWebhookEvent(cfg, "check_suite", []byte(suite))
+	if err != nil || ignored || !queued || key.Kind != TaskKindMerge || key.IssueNumber != 25 {
+		t.Fatalf("check_suite merge event = %+v queued=%v ignored=%v err=%v", key, queued, ignored, err)
+	}
+
+	disabled := cfg.Repos[0]
+	disabled.Automerge.Mode = "off"
+	cfg.Repos = []config.RepoTarget{disabled}
+	if _, queued, _, _ := ParseWebhookEvent(cfg, "pull_request", []byte(base)); queued {
+		t.Fatal("merge event queued while the pipeline is off")
 	}
 }

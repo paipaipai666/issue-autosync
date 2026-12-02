@@ -39,6 +39,10 @@ func ParseWebhookEvent(cfg config.Config, eventType string, payload []byte) (Iss
 		return parsePRReviewEvent(cfg, payload)
 	case "pull_request_review_comment":
 		return parsePRReviewCommentEvent(cfg, payload)
+	case "pull_request":
+		return parsePullRequestMergeEvent(cfg, payload)
+	case "check_suite":
+		return parseCheckSuiteMergeEvent(cfg, payload)
 	default:
 		return IssueTaskKey{}, false, false, nil
 	}
@@ -219,6 +223,113 @@ func parsePRReviewCommentEvent(cfg config.Config, payload []byte) (IssueTaskKey,
 		return IssueTaskKey{}, false, false, nil
 	}
 	return IssueTaskKey{Kind: TaskKindPR, Repo: target.Repo, IssueNumber: ev.PullRequest.Number}, true, false, nil
+}
+
+func parsePullRequestMergeEvent(cfg config.Config, payload []byte) (IssueTaskKey, bool, bool, error) {
+	var ev struct {
+		Action     string `json:"action"`
+		Repository struct {
+			FullName string `json:"full_name"`
+		} `json:"repository"`
+		PullRequest struct {
+			Number int            `json:"number"`
+			State  string         `json:"state"`
+			Draft  bool           `json:"draft"`
+			Labels []webhookLabel `json:"labels"`
+			Base   struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
+			Head struct {
+				Ref  string `json:"ref"`
+				SHA  string `json:"sha"`
+				Repo struct {
+					FullName string `json:"full_name"`
+				} `json:"repo"`
+			} `json:"head"`
+		} `json:"pull_request"`
+		Label *webhookLabel `json:"label"`
+	}
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return IssueTaskKey{}, false, false, fmt.Errorf("decode pull_request event: %w", err)
+	}
+	switch ev.Action {
+	case "opened", "ready_for_review", "synchronize", "reopened", "labeled":
+	default:
+		return IssueTaskKey{}, false, false, nil
+	}
+	if !strings.EqualFold(ev.PullRequest.State, "open") || ev.PullRequest.Number <= 0 {
+		return IssueTaskKey{}, false, false, nil
+	}
+	target, ok := findConfiguredRepo(cfg, ev.Repository.FullName)
+	if !ok || !target.Automerge.Enabled() {
+		return IssueTaskKey{}, false, false, nil
+	}
+	if !strings.EqualFold(strings.TrimSpace(ev.PullRequest.Base.Ref), strings.TrimSpace(target.BaseBranch)) {
+		return IssueTaskKey{}, false, false, nil
+	}
+	if isCrossRepositoryPR(ev.Repository.FullName, ev.PullRequest.Head.Repo.FullName) {
+		return IssueTaskKey{}, false, false, nil
+	}
+	if label := target.Automerge.RequireLabel; label != "" && !hasAnyLabel(ev.PullRequest.Labels, label) {
+		return IssueTaskKey{}, false, false, nil
+	}
+	if ev.Action == "labeled" && ev.Label != nil && target.Automerge.RequireLabel != "" && ev.Label.Name != target.Automerge.RequireLabel {
+		return IssueTaskKey{}, false, false, nil
+	}
+	return IssueTaskKey{Kind: TaskKindMerge, Repo: target.Repo, IssueNumber: ev.PullRequest.Number}, true, false, nil
+}
+
+func parseCheckSuiteMergeEvent(cfg config.Config, payload []byte) (IssueTaskKey, bool, bool, error) {
+	var ev struct {
+		Action     string `json:"action"`
+		Repository struct {
+			FullName string `json:"full_name"`
+		} `json:"repository"`
+		CheckSuite struct {
+			HeadSHA      string `json:"head_sha"`
+			Conclusion   string `json:"conclusion"`
+			PullRequests []struct {
+				Number int    `json:"number"`
+				State  string `json:"state"`
+				Base   struct {
+					Ref string `json:"ref"`
+				} `json:"base"`
+				Head struct {
+					Ref  string `json:"ref"`
+					SHA  string `json:"sha"`
+					Repo struct {
+						FullName string `json:"full_name"`
+					} `json:"repo"`
+				} `json:"head"`
+			} `json:"pull_requests"`
+		} `json:"check_suite"`
+	}
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return IssueTaskKey{}, false, false, fmt.Errorf("decode check_suite event: %w", err)
+	}
+	if ev.Action != "completed" {
+		return IssueTaskKey{}, false, false, nil
+	}
+	target, ok := findConfiguredRepo(cfg, ev.Repository.FullName)
+	if !ok || !target.Automerge.Enabled() {
+		return IssueTaskKey{}, false, false, nil
+	}
+	for _, pr := range ev.CheckSuite.PullRequests {
+		if pr.Number <= 0 || !strings.EqualFold(pr.State, "open") {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(pr.Base.Ref), strings.TrimSpace(target.BaseBranch)) {
+			continue
+		}
+		if isCrossRepositoryPR(ev.Repository.FullName, pr.Head.Repo.FullName) {
+			continue
+		}
+		if sha := strings.TrimSpace(ev.CheckSuite.HeadSHA); sha != "" && !strings.EqualFold(sha, pr.Head.SHA) {
+			continue
+		}
+		return IssueTaskKey{Kind: TaskKindMerge, Repo: target.Repo, IssueNumber: pr.Number}, true, false, nil
+	}
+	return IssueTaskKey{}, false, false, nil
 }
 
 func isAutomatedCommentBody(body string) bool {

@@ -48,15 +48,31 @@ type Comment struct {
 
 // PullRequest represents a GitHub pull request.
 type PullRequest struct {
-	Number            int    `json:"number"`
-	URL               string `json:"url"`
-	Title             string `json:"title"`
-	Body              string `json:"body"`
-	IsDraft           bool   `json:"isDraft"`
-	IsCrossRepository bool   `json:"isCrossRepository"`
-	HeadRefName       string `json:"headRefName"`
-	BaseRefName       string `json:"baseRefName"`
-	State             string `json:"state"`
+	Number            int      `json:"number"`
+	URL               string   `json:"url"`
+	Title             string   `json:"title"`
+	Body              string   `json:"body"`
+	IsDraft           bool     `json:"isDraft"`
+	IsCrossRepository bool     `json:"isCrossRepository"`
+	HeadRefName       string   `json:"headRefName"`
+	BaseRefName       string   `json:"baseRefName"`
+	State             string   `json:"state"`
+	HeadRefOID        string   `json:"headRefOid"`
+	Mergeable         string   `json:"mergeable"`
+	MergeStateStatus  string   `json:"mergeStateStatus"`
+	ReviewDecision    string   `json:"reviewDecision"`
+	Author            User     `json:"author"`
+	Labels            []Label  `json:"labels"`
+	MergedAt          string   `json:"mergedAt"`
+	ChangedFiles      int      `json:"changedFiles"`
+	Files             []PRFile `json:"files"`
+}
+
+// PRFile is one changed file in a pull request.
+type PRFile struct {
+	Path      string `json:"path"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
 }
 
 // PRReview represents a submitted pull request review.
@@ -386,7 +402,7 @@ func (client *Client) FindDraftPR(ctx context.Context, head string) (*PullReques
 
 // ListOpenPRs lists open pull requests in the repository.
 func (client *Client) ListOpenPRs(ctx context.Context) ([]PullRequest, error) {
-	output, err := client.text(ctx, "pr", "list", "--repo", client.Repo, "--state", "open", "--limit", "100", "--json", "number,url,title,body,isDraft,isCrossRepository,headRefName,baseRefName,state")
+	output, err := client.text(ctx, "pr", "list", "--repo", client.Repo, "--state", "open", "--limit", "100", "--json", "number,url,title,body,isDraft,isCrossRepository,headRefName,baseRefName,state,headRefOid,mergeable,mergeStateStatus,reviewDecision,author,labels,mergedAt")
 	if err != nil {
 		return nil, err
 	}
@@ -399,7 +415,7 @@ func (client *Client) ListOpenPRs(ctx context.Context) ([]PullRequest, error) {
 
 // ViewPR fetches details for pull request number.
 func (client *Client) ViewPR(ctx context.Context, number int) (PullRequest, error) {
-	output, err := client.text(ctx, "pr", "view", strconv.Itoa(number), "--repo", client.Repo, "--json", "number,url,title,body,isDraft,isCrossRepository,headRefName,baseRefName,state")
+	output, err := client.text(ctx, "pr", "view", strconv.Itoa(number), "--repo", client.Repo, "--json", "number,url,title,body,isDraft,isCrossRepository,headRefName,baseRefName,state,headRefOid,mergeable,mergeStateStatus,reviewDecision,author,labels,mergedAt,changedFiles,files")
 	if err != nil {
 		return PullRequest{}, err
 	}
@@ -408,6 +424,57 @@ func (client *Client) ViewPR(ctx context.Context, number int) (PullRequest, erro
 		return PullRequest{}, fmt.Errorf("decode pull request: %w", err)
 	}
 	return pr, nil
+}
+
+// MarkPRReady moves a draft pull request to ready for review.
+func (client *Client) MarkPRReady(ctx context.Context, number int) error {
+	if client.DryRun {
+		client.Logger.Printf("[dry-run] gh pr ready %d --repo %s", number, client.Repo)
+		return nil
+	}
+	_, err := client.text(ctx, "pr", "ready", strconv.Itoa(number), "--repo", client.Repo)
+	return err
+}
+
+// MergePR merges a pull request only when its head still matches sha. The
+// --match-head-commit fence is the last check between review and merge: a push
+// that lands in between makes GitHub reject the merge instead of merging a tree
+// nobody reviewed.
+func (client *Client) MergePR(ctx context.Context, number int, sha, method string) error {
+	switch method {
+	case "squash", "merge", "rebase":
+	default:
+		return fmt.Errorf("unsupported merge method %q", method)
+	}
+	trimmedSHA := strings.TrimSpace(sha)
+	if len(trimmedSHA) < 7 {
+		return fmt.Errorf("merge fence needs the reviewed head commit, got %q", sha)
+	}
+	args := []string{
+		"pr", "merge", strconv.Itoa(number),
+		"--repo", client.Repo,
+		"--" + method,
+		"--match-head-commit", trimmedSHA,
+	}
+	if client.DryRun {
+		client.Logger.Printf("[dry-run] gh %s", strings.Join(args, " "))
+		return nil
+	}
+	_, err := client.text(ctx, args...)
+	return err
+}
+
+// PRHasLabel reports whether pull request pr currently carries label.
+func PRHasLabel(pr PullRequest, label string) bool {
+	if strings.TrimSpace(label) == "" {
+		return true
+	}
+	for _, item := range pr.Labels {
+		if strings.EqualFold(item.Name, label) {
+			return true
+		}
+	}
+	return false
 }
 
 // CreateDraftPR opens a new draft pull request, supplying body via stdin (--body-file -).

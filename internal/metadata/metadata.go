@@ -14,6 +14,7 @@ var (
 	metadataPattern   = regexp.MustCompile(`(?s)<!--\s*dsh-task\s+(\{.*?\})\s*-->`)
 	prMetadataPattern = regexp.MustCompile(`(?s)<!--\s*dsh-pr\s+(\{.*?\})\s*-->`)
 	legacyPRIssueRe   = regexp.MustCompile(`Automated task for issue #(\d+)`)
+	prRiskPattern     = regexp.MustCompile(`(?m)^\s*-\s*Risk:\s*(patch|minor|major)\s*$`)
 	commitPattern     = regexp.MustCompile(`^[0-9a-fA-F]{6,40}$`)
 )
 
@@ -22,6 +23,7 @@ type PRMetadata struct {
 	Issue   int    `json:"issue"`
 	Profile string `json:"profile,omitempty"`
 	Branch  string `json:"branch,omitempty"`
+	Risk    string `json:"risk,omitempty"`
 }
 
 // IssueMetadata represents the hidden JSON state stored inside a GitHub issue body.
@@ -238,6 +240,7 @@ func ParsePRMetadata(body string) (PRMetadata, bool) {
 		if err := json.Unmarshal([]byte(match[1]), &meta); err == nil && meta.Issue > 0 {
 			meta.Profile = strings.TrimSpace(meta.Profile)
 			meta.Branch = strings.TrimSpace(meta.Branch)
+			meta.Risk = strings.ToLower(strings.TrimSpace(meta.Risk))
 			return meta, true
 		}
 	}
@@ -247,6 +250,23 @@ func ParsePRMetadata(body string) (PRMetadata, bool) {
 		}
 	}
 	return PRMetadata{}, false
+}
+
+// ParsePRRisk reads the task risk from automated pull request metadata, falling
+// back to the visible "- Risk: <level>" line written by older workers.
+func ParsePRRisk(body string) (version.Level, bool) {
+	if meta, ok := ParsePRMetadata(body); ok && meta.Risk != "" {
+		level := version.Level(meta.Risk)
+		switch level {
+		case version.LevelPatch, version.LevelMinor, version.LevelMajor:
+			return level, true
+		}
+	}
+	match := prRiskPattern.FindStringSubmatch(body)
+	if match == nil {
+		return "", false
+	}
+	return version.Level(strings.ToLower(match[1])), true
 }
 
 // ValidateDecision checks that decision has well-formed unique questions and options.

@@ -11,6 +11,8 @@ const (
 	TaskKindIssue = "issue"
 	// TaskKindPR dispatches webhook-triggered PR review feedback runs.
 	TaskKindPR = "pr"
+	// TaskKindMerge dispatches the pull-request review and merge pipeline.
+	TaskKindMerge = "merge"
 )
 
 // IssueTaskKey uniquely identifies a queued repository issue or PR feedback task.
@@ -136,10 +138,14 @@ func (q *TaskQueue) Wake() <-chan struct{} {
 }
 
 func normalizeKind(kind string) string {
-	if strings.EqualFold(strings.TrimSpace(kind), TaskKindPR) {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case TaskKindPR:
 		return TaskKindPR
+	case TaskKindMerge:
+		return TaskKindMerge
+	default:
+		return TaskKindIssue
 	}
-	return TaskKindIssue
 }
 
 func dedupKey(item IssueTaskKey) string {

@@ -2,7 +2,9 @@ package doctor
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,11 +94,15 @@ func Run(ctx context.Context, cfg config.Config, opts Options) Report {
 	report.Checks = append(report.Checks, checkCommandVersion(ctx, "gh", ghCmd, "--version"))
 	report.Checks = append(report.Checks, checkAgentBinaries(cfg, repos))
 	report.Checks = append(report.Checks, checkSandbox(cfg.Sandbox))
+	report.Checks = append(report.Checks, checkAutomergeConfig(repos))
 
 	if !opts.SkipRemote {
 		report.Checks = append(report.Checks, checkGHAuth(ctx, ghCmd))
 		for _, target := range repos {
 			report.Checks = append(report.Checks, checkRemoteRepo(ctx, gitCmd, target))
+			if target.Automerge.Enabled() {
+				report.Checks = append(report.Checks, checkAutomergeRemote(ctx, ghCmd, target))
+			}
 		}
 	}
 
@@ -221,6 +227,9 @@ func checkAgentBinaries(cfg config.Config, repos []config.RepoTarget) CheckResul
 	backends[defaultAgent] = true
 
 	for _, target := range repos {
+		if agentName := strings.ToLower(strings.TrimSpace(target.Automerge.ReviewAgent)); agentName != "" {
+			backends[agentName] = true
+		}
 		for _, route := range target.Routes {
 			if prof, err := cfg.ResolveProfile(route.Profile); err == nil {
 				agentName := strings.ToLower(strings.TrimSpace(prof.Agent))
@@ -300,6 +309,101 @@ func checkSandbox(sbCfg config.SandboxConfig) CheckResult {
 		Status: StatusOK,
 		Detail: detail,
 	}
+}
+
+func checkAutomergeConfig(repos []config.RepoTarget) CheckResult {
+	var enabled []string
+	for _, target := range repos {
+		if !target.Automerge.Enabled() {
+			continue
+		}
+		enabled = append(enabled, fmt.Sprintf("%s=%s(max_risk=%s)", target.Repo, target.Automerge.Mode, target.Automerge.MaxRisk))
+	}
+	if len(enabled) == 0 {
+		return CheckResult{Name: "automerge", Status: StatusOK, Detail: "disabled"}
+	}
+	return CheckResult{Name: "automerge", Status: StatusOK, Detail: strings.Join(enabled, ", ")}
+}
+
+// checkAutomergeRemote catches the two settings that make an enforce run
+// impossible before it wastes an agent review: a missing opt-in label and
+// branch protection that demands an approval the PR author cannot give.
+func checkAutomergeRemote(ctx context.Context, ghCmd string, target config.RepoTarget) CheckResult {
+	policy := target.Automerge
+	name := "automerge:" + target.Repo
+	labels := []string{"auto-merge-blocked", "auto-merged"}
+	if policy.RequireLabel != "" {
+		labels = append([]string{policy.RequireLabel}, labels...)
+	}
+	var missingLabels []string
+	for _, label := range labels {
+		labelPath := fmt.Sprintf("repos/%s/labels/%s", target.Repo, url.PathEscape(label))
+		if _, err := execx.RunOK(ctx, ghCmd, []string{"api", labelPath}, execx.Options{Timeout: 20 * time.Second}); err != nil {
+			missingLabels = append(missingLabels, label)
+		}
+	}
+	if len(missingLabels) > 0 {
+		return CheckResult{
+			Name:   name,
+			Status: StatusWarn,
+			Detail: "create these labels before enforce: " + strings.Join(missingLabels, ", "),
+		}
+	}
+
+	repoOut, err := execx.RunOK(ctx, ghCmd, []string{"api", "repos/" + target.Repo}, execx.Options{Timeout: 20 * time.Second})
+	if err != nil {
+		return CheckResult{Name: name, Status: StatusWarn, Detail: "repository settings are not readable: " + firstLine(err.Error())}
+	}
+	var settings struct {
+		AllowSquashMerge bool `json:"allow_squash_merge"`
+		AllowMergeCommit bool `json:"allow_merge_commit"`
+		AllowRebaseMerge bool `json:"allow_rebase_merge"`
+	}
+	_ = json.Unmarshal([]byte(repoOut.Stdout), &settings)
+	allowed := false
+	switch policy.MergeMethod {
+	case "squash":
+		allowed = settings.AllowSquashMerge
+	case "merge":
+		allowed = settings.AllowMergeCommit
+	case "rebase":
+		allowed = settings.AllowRebaseMerge
+	}
+	if !allowed {
+		return CheckResult{
+			Name:   name,
+			Status: StatusFail,
+			Detail: fmt.Sprintf("merge_method %q is disabled on %s", policy.MergeMethod, target.Repo),
+		}
+	}
+
+	base := nonEmptyOr(target.BaseBranch, "main")
+	protectionOut, err := execx.RunOK(ctx, ghCmd, []string{"api", fmt.Sprintf("repos/%s/branches/%s/protection", target.Repo, url.PathEscape(base))}, execx.Options{Timeout: 20 * time.Second})
+	if err != nil {
+		return CheckResult{
+			Name:   name,
+			Status: StatusWarn,
+			Detail: "branch protection is not readable; verify that the base branch does not require human approvals, because the worker cannot approve its own pull request",
+		}
+	}
+	var protection struct {
+		Required *struct {
+			Count int `json:"required_approving_review_count"`
+		} `json:"required_pull_request_reviews"`
+	}
+	_ = json.Unmarshal([]byte(protectionOut.Stdout), &protection)
+	if protection.Required != nil && protection.Required.Count > 0 {
+		status := StatusWarn
+		if policy.Enforcing() {
+			status = StatusFail
+		}
+		return CheckResult{
+			Name:   name,
+			Status: status,
+			Detail: fmt.Sprintf("branch protection requires %d approving review(s); a pull request author cannot approve its own PR", protection.Required.Count),
+		}
+	}
+	return CheckResult{Name: name, Status: StatusOK, Detail: "opt-in label, merge method, and branch protection look mergeable"}
 }
 
 func checkGHAuth(ctx context.Context, ghCmd string) CheckResult {

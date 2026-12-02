@@ -97,6 +97,33 @@ type RouteConfig struct {
 	Profile string
 }
 
+// AutomergeConfig controls the separate pull-request review and merge pipeline.
+// The zero value is disabled, so an existing deployment never starts merging
+// pull requests after an upgrade.
+type AutomergeConfig struct {
+	Mode           string // "off", "observe", or "enforce"
+	MaxRisk        string // "patch" or "minor"
+	RequireLabel   string
+	MergeMethod    string // "squash", "merge", or "rebase"
+	MaxFiles       int
+	MaxLines       int
+	ForbiddenPaths []string
+	Recheck        bool
+	Review         bool
+	ReviewAgent    string
+	MaxPerRun      int
+}
+
+// Enabled reports whether the merge pipeline should look at pull requests at all.
+func (c AutomergeConfig) Enabled() bool {
+	return c.Mode == "observe" || c.Mode == "enforce"
+}
+
+// Enforcing reports whether a reviewed pull request may actually be merged.
+func (c AutomergeConfig) Enforcing() bool {
+	return c.Mode == "enforce"
+}
+
 // RepoTarget configures one repository watched by the automation worker.
 type RepoTarget struct {
 	Repo              string
@@ -109,6 +136,7 @@ type RepoTarget struct {
 	AllowInRepoConfig bool
 	Labels            Labels
 	Routes            []RouteConfig
+	Automerge         AutomergeConfig
 }
 
 // Config holds the complete runtime configuration loaded from a JSONC file or environment variables.
@@ -564,14 +592,29 @@ type rawRouteConfig struct {
 }
 
 type rawRepoTarget struct {
-	Repo              string           `json:"repo"`
-	BaseBranch        string           `json:"base_branch"`
-	CloneURL          string           `json:"clone_url"`
-	Workspace         string           `json:"workspace"`
-	WorktreeDir       string           `json:"worktree_dir"`
-	AllowInRepoConfig *bool            `json:"allow_in_repo_config"`
-	Labels            rawLabels        `json:"labels"`
-	Routes            []rawRouteConfig `json:"routes"`
+	Repo              string              `json:"repo"`
+	BaseBranch        string              `json:"base_branch"`
+	CloneURL          string              `json:"clone_url"`
+	Workspace         string              `json:"workspace"`
+	WorktreeDir       string              `json:"worktree_dir"`
+	AllowInRepoConfig *bool               `json:"allow_in_repo_config"`
+	Labels            rawLabels           `json:"labels"`
+	Routes            []rawRouteConfig    `json:"routes"`
+	Automerge         *rawAutomergeConfig `json:"automerge"`
+}
+
+type rawAutomergeConfig struct {
+	Mode           string   `json:"mode"`
+	MaxRisk        string   `json:"max_risk"`
+	RequireLabel   string   `json:"require_label"`
+	MergeMethod    string   `json:"merge_method"`
+	MaxFiles       *int     `json:"max_files"`
+	MaxLines       *int     `json:"max_lines"`
+	ForbiddenPaths []string `json:"forbidden_paths"`
+	Recheck        *bool    `json:"recheck"`
+	Review         *bool    `json:"review"`
+	ReviewAgent    string   `json:"review_agent"`
+	MaxPerRun      *int     `json:"max_per_run"`
 }
 
 // LoadFile loads and validates a multi-repo, multi-profile JSON/JSONC configuration file.
@@ -947,6 +990,11 @@ func buildRepoTarget(raw rawRepoTarget, profiles map[string]ProfileConfig) (Repo
 		cloneURL = fmt.Sprintf("git@github.com:%s.git", repo)
 	}
 
+	automerge, err := buildAutomergeConfig(raw.Automerge)
+	if err != nil {
+		return RepoTarget{}, fmt.Errorf("repo %q: %w", repo, err)
+	}
+
 	return RepoTarget{
 		Repo:              repo,
 		RepoOwner:         owner,
@@ -958,7 +1006,112 @@ func buildRepoTarget(raw rawRepoTarget, profiles map[string]ProfileConfig) (Repo
 		AllowInRepoConfig: allowInRepo,
 		Labels:            labels,
 		Routes:            routes,
+		Automerge:         automerge,
 	}, nil
+}
+
+const (
+	defaultAutomergeLabel    = "automerge"
+	defaultAutomergeMaxFiles = 40
+	defaultAutomergeMaxLines = 1500
+	defaultAutomergeMaxRun   = 3
+)
+
+var defaultAutomergeForbiddenPaths = []string{".github/workflows/", "CODEOWNERS"}
+
+// buildAutomergeConfig validates the merge policy at load time. An absent block
+// is off, so adding this feature never changes an existing deployment.
+func buildAutomergeConfig(raw *rawAutomergeConfig) (AutomergeConfig, error) {
+	out := AutomergeConfig{
+		Mode:           "off",
+		MaxRisk:        "patch",
+		RequireLabel:   defaultAutomergeLabel,
+		MergeMethod:    "squash",
+		MaxFiles:       defaultAutomergeMaxFiles,
+		MaxLines:       defaultAutomergeMaxLines,
+		ForbiddenPaths: append([]string(nil), defaultAutomergeForbiddenPaths...),
+		Recheck:        true,
+		Review:         true,
+		MaxPerRun:      defaultAutomergeMaxRun,
+	}
+	if raw == nil {
+		return out, nil
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(raw.Mode))
+	switch mode {
+	case "", "off":
+		out.Mode = "off"
+	case "observe", "enforce":
+		out.Mode = mode
+	default:
+		return AutomergeConfig{}, fmt.Errorf("automerge mode %q must be off, observe, or enforce", raw.Mode)
+	}
+
+	maxRisk := strings.ToLower(strings.TrimSpace(raw.MaxRisk))
+	switch maxRisk {
+	case "":
+	case "patch", "minor":
+		out.MaxRisk = maxRisk
+	default:
+		return AutomergeConfig{}, fmt.Errorf("automerge max_risk %q must be patch or minor; major is never merged automatically", raw.MaxRisk)
+	}
+
+	method := strings.ToLower(strings.TrimSpace(raw.MergeMethod))
+	switch method {
+	case "":
+	case "squash", "merge", "rebase":
+		out.MergeMethod = method
+	default:
+		return AutomergeConfig{}, fmt.Errorf("automerge merge_method %q must be squash, merge, or rebase", raw.MergeMethod)
+	}
+
+	if label := strings.TrimSpace(raw.RequireLabel); label != "" {
+		out.RequireLabel = label
+	}
+	if raw.MaxFiles != nil {
+		if *raw.MaxFiles <= 0 {
+			return AutomergeConfig{}, fmt.Errorf("automerge max_files must be positive")
+		}
+		out.MaxFiles = *raw.MaxFiles
+	}
+	if raw.MaxLines != nil {
+		if *raw.MaxLines <= 0 {
+			return AutomergeConfig{}, fmt.Errorf("automerge max_lines must be positive")
+		}
+		out.MaxLines = *raw.MaxLines
+	}
+	if raw.MaxPerRun != nil {
+		if *raw.MaxPerRun <= 0 {
+			return AutomergeConfig{}, fmt.Errorf("automerge max_per_run must be positive")
+		}
+		out.MaxPerRun = *raw.MaxPerRun
+	}
+	if raw.Recheck != nil {
+		out.Recheck = *raw.Recheck
+	}
+	if raw.Review != nil {
+		out.Review = *raw.Review
+	}
+	if agent := strings.TrimSpace(raw.ReviewAgent); agent != "" {
+		if err := validateAgent(agent); err != nil {
+			return AutomergeConfig{}, fmt.Errorf("automerge review_agent %w", err)
+		}
+		out.ReviewAgent = agent
+	}
+	if len(raw.ForbiddenPaths) > 0 {
+		paths := make([]string, 0, len(raw.ForbiddenPaths))
+		for _, path := range raw.ForbiddenPaths {
+			if trimmed := strings.TrimSpace(path); trimmed != "" {
+				paths = append(paths, trimmed)
+			}
+		}
+		if len(paths) == 0 {
+			return AutomergeConfig{}, fmt.Errorf("automerge forbidden_paths has no usable path")
+		}
+		out.ForbiddenPaths = paths
+	}
+	return out, nil
 }
 
 func defaultLabels(in Labels, pendingFallback string) Labels {

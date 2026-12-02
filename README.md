@@ -1,6 +1,6 @@
 # Issue automation worker
 
-`issue-autosync` is a small Go worker that turns labeled GitHub issues across multiple repositories into automated coding-agent tasks, runs an independent review pass plus deterministic verification gates, and opens draft pull requests. It never merges and never changes the base branch.
+`issue-autosync` is a small Go worker that turns labeled GitHub issues across multiple repositories into automated coding-agent tasks, runs an independent review pass plus deterministic verification gates, and opens draft pull requests. It never changes the base branch. It merges only when a repository explicitly enables the automerge pipeline, a pull request carries the opt-in label, and the exact reviewed head commit passes every gate.
 
 ## Why Go
 
@@ -137,7 +137,7 @@ risk: major needs a workflow with an approval node; profile "general" has none
 
 The refusal is deliberate rather than a pause: a profile that cannot stop for a human is a configuration mistake, and a task paused for an approval the workflow never declared has nowhere to resume. Route those issues at a profile that has one — `dsh-upgrade` is the built-in example — or add the node yourself:
 
-An unattended `major` run needs `allow_major: true` plus a real verification gate. The loader rejects `allow_major` when the profile has neither `verify_commands` nor an `evidence: true` run, so "no human" can never also mean "no checks". The approval then is the draft pull request itself: the worker never merges, so a person still decides before anything lands. `release-sync` uses this shape.
+An unattended `major` run needs `allow_major: true` plus a real verification gate. The loader rejects `allow_major` when the profile has neither `verify_commands` nor an `evidence: true` run, so "no human" can never also mean "no checks". The approval then is the draft pull request itself: `major` is never eligible for automerge, so a person still decides before anything lands. `release-sync` uses this shape.
 
 ```jsonc
 { "id": "confirm", "type": "approval", "question": "确认可以开 PR 吗？" }
@@ -157,6 +157,38 @@ The engine gates added for breaking-change safety — the major-risk refusal and
 
 `observe` exists because a gate that blocks on its first day teaches people to add its exemption first and read it never. Run a new gate in `observe` for a week, read what it would have stopped, then switch to `enforce`. An unknown value is a configuration error at load time rather than a silent downgrade, so a typo cannot quietly disable a gate.
 
+### Automerge pipeline
+
+A repository may opt into a second pipeline that reviews and merges **worker-created** pull requests. It is off by default. Enable it per repository with an `automerge` block; `observe` runs the full review and comments what it would merge, while `enforce` also merges.
+
+Every decision is keyed to the pull request's `headRefOid`. A review or gate result for an older commit is discarded when a new commit arrives. The merge itself is `gh pr merge --<method> --match-head-commit <sha>`; if anyone pushes between the review and the merge, GitHub rejects the merge instead of landing an unreviewed tree. The worker never passes `--admin` and never force-pushes.
+
+The deterministic gates run before any agent spend. A pull request must be open, same-repository, based on the configured branch, authored by the worker, carrying the opt-in label, at or below `max_risk` (default `patch`; `major` is never allowed), free of a maintainer `CHANGES_REQUESTED` review, `MERGEABLE` and `CLEAN` (a draft skips `CLEAN` until it is marked ready), at least one check run on the head commit with every run completed green, a complete file list, and inside the file, line, and `forbidden_paths` limits. A linked issue that is still `auto-sync-running` pauses the PR; an unhandled maintainer review comment wins over the merge pipeline.
+
+When the gates pass, the worker checks out the head commit in a fresh worktree, re-runs the profile's `verify_commands` (unless `recheck` is false), and asks one agent to audit the committed diff against `origin/<base>...HEAD`. The reviewer uses the same `<findings>` contract as the issue pipeline: a high or medium finding blocks, a low finding is posted but does not block, unreadable findings block, and a reviewer that edits the tree blocks. The agent never receives the GitHub token; only the Go worker merges. Set `review_agent` to a different backend when the implementer and reviewer should not be the same model.
+
+```jsonc
+"automerge": {
+  "mode": "observe",        // off (default) | observe | enforce
+  "max_risk": "patch",      // patch | minor; major is rejected at load time
+  "require_label": "automerge",
+  "merge_method": "squash", // squash | merge | rebase
+  "max_files": 40,
+  "max_lines": 1500,
+  "forbidden_paths": [".github/workflows/", "CODEOWNERS"],
+  "recheck": true,
+  "review": true,
+  "review_agent": "",       // empty uses the profile's agent
+  "max_per_run": 3
+}
+```
+
+The opt-in label is a per-PR human decision: create the label in GitHub, then add it to a pull request. Removing it stops the pipeline even if a review already passed. The durable state is written back to the PR as `auto-merge-blocked` or `auto-merged`, with a `<!-- dsh-merge sha=<sha> verdict=<...> -->` marker so the same head commit is not reviewed twice.
+
+**Branch protection caveat.** The worker's token is the pull request author, and GitHub does not let an author approve its own PR. A base branch that requires an approving review will therefore block every automatic merge, even with `--admin` forbidden. `doctor` reads the protection settings and fails `enforce` when it sees a required approval count; if the token cannot read protection, it warns instead of pretending the setting is safe.
+
+In `serve` mode, add the **Pull requests** and **Check suites** webhook events. The periodic sweep also lists open PRs carrying the opt-in label, so timer-only deployments work without new webhooks.
+
 ### In-repo overrides
 
 When `allow_in_repo_config` is `true` (the default), a target repository may include `.github/issue-autosync.jsonc` (or `.issue-autosync.jsonc`) to customize project-specific `read_files`, `setup_commands`, `verify_commands`, `instructions`, `review_instructions`, and additive `forbidden_paths`. Security-sensitive settings (agent selection, credentials, timeouts, author permissions) remain strictly server-controlled. See [configs/in-repo.example.jsonc](configs/in-repo.example.jsonc).
@@ -174,6 +206,7 @@ Land the governance change in its own pull request first; the next task picks it
 - **Per-issue `git worktree` isolation & controlled concurrency (`max_concurrency`)**: each claimed issue runs in `<workspace_root>/worktrees/<owner>/<repo>/issue-<number>`. When `max_concurrency > 1`, per-base-repo mutexes serialize shared clone/fetch operations while multiple issue or PR worktrees execute concurrently.
 - **Linux `bubblewrap` filesystem sandbox (`sandbox`)**: supports `off`, `auto`, and strict `bwrap` modes on Linux hosts. Mounts `/` read-only, masks host `~/.ssh`, `~/.config/gh`, secret configs/env files, `log_dir`, and sibling worktrees with `tmpfs` / `/dev/null`, and exposes only the active worktree read-write to coding agents and shell hooks (`setup_commands`, `verify_commands`).
 - **Draft PR review feedback loop**: watches `pull_request_review`, `pull_request_review_comment`, and open PR `issue_comment` events (plus sweep reconciliation) from repo maintainers, checks out the PR branch, applies fixes, re-runs review/verify gates, pushes updates, and marks handled with `<!-- dsh-pr-handled -->` (rejecting forks and skipping worker comments to prevent loops).
+- **Automerge review-and-merge**: per-repo, off by default. Deterministic gates run first, then one agent reviews the committed diff in a fresh worktree at the head commit. The verdict is recorded per SHA, and `gh pr merge --match-head-commit` rejects a merge if the branch moved after the review. `doctor` checks the opt-in label, merge method, and branch-protection approval count before `enforce` is trusted.
 - **Live progress comment**: creates a single `<!-- dsh-progress -->` comment on each processed issue and edits it in-place (`PATCH`) across preparation, implementation, review, verification, and completion stages (`progress_comment`, enabled by default).
 - **Host lock (`flock` / `LockFileEx`)**: prevents overlapping cron/timer or manual invocations from racing on the host.
 - **No silent ungated runs**: a profile outside investigation mode that has no `verify_commands` fails the issue before the agent starts, so a task can never reach `done` without a gate. Configure it through `.github/issue-autosync.jsonc` or `AUTOSYNC_VERIFY_COMMANDS`.
@@ -184,7 +217,7 @@ Land the governance change in its own pull request first; the next task picks it
 - **Graceful shutdown & orphan recovery**: on `SIGTERM`, failure reporting uses `context.WithoutCancel` with a bounded timeout so issues do not get stuck in `auto-sync-running`; stale running issues exceeding `stale_running_timeout` are automatically recovered on the next sweep.
 - **Transient network backoff**: `gh` API calls and remote `git` operations (`clone`, `fetch`, `submodule update`, `push`) automatically retry temporary 5xx, rate-limit, and connection reset failures with exponential backoff.
 - **Outbound status notifications**: optional webhook alerts to **Feishu/Lark**, **Slack**, **Discord**, **Telegram**, or **Generic HMAC JSON** endpoints on `needs_human`, `failed`, `stale_recovered`, and `done` transitions.
-- **`serve` Webhook daemon + fallback sweep**: long-running mode listening for HMAC-SHA256 verified GitHub `issues`, `issue_comment`, `pull_request_review`, and `pull_request_review_comment` webhooks (plus `/healthz` health & concurrency stats) with deduplicated `inFlight`/`requeue` tracking.
+- **`serve` Webhook daemon + fallback sweep**: long-running mode listening for HMAC-SHA256 verified GitHub `issues`, `issue_comment`, `pull_request_review`, `pull_request_review_comment`, `pull_request`, and `check_suite` webhooks (plus `/healthz` health & concurrency stats) with deduplicated `inFlight`/`requeue` tracking.
 - **Live streaming & log retention**: subprocess output streams live to `0600` per-issue logs in `log_dir` with automatic retention cleanup (`log_retention_days`, default `30`).
 
 ## State machine
@@ -198,6 +231,9 @@ GitHub labels are the durable state. The local process is stateless (with tempor
 | `auto-sync-done` | Draft pull request created, or no changes were needed |
 | `auto-sync-failed` | Agent, verification gate, or Git failed; the issue has the error tail |
 | `needs-human` | The agent wrote a decision request and is waiting for a maintainer reply |
+| `automerge` (PR) | Human opt-in: this pull request may enter the review-and-merge pipeline |
+| `auto-merge-blocked` (PR) | A deterministic gate or the merge reviewer stopped the merge; the PR comment names the reason |
+| `auto-merged` (PR) | The reviewed head commit was merged automatically |
 
 Issue body contract for `version-sync` profiles (`pstack-sync`):
 
@@ -313,7 +349,7 @@ To react to new labels, maintainer decision replies, and Draft PR review comment
    - **Payload URL**: `https://your-host.example.com/webhook/github`
    - **Content type**: `application/json`
    - **Secret**: same value as `AUTOSYNC_WEBHOOK_SECRET`
-   - **Events**: `Issues`, `Issue comments`, `Pull request reviews`, and `Pull request review comments`
+   - **Events**: `Issues`, `Issue comments`, `Pull request reviews`, `Pull request review comments`, `Pull requests`, and `Check suites`
 4. Configure `notify` in `/etc/issue-autosync.jsonc` (or `AUTOSYNC_NOTIFY_URL`) to receive alerts on Feishu/Lark, Slack, Discord, Telegram, or a custom HMAC-signed webhook when an issue pauses for `needs-human`, fails, or is recovered.
 
 To switch a VPS from timer polling to daemon mode:
@@ -476,7 +512,7 @@ sudo -u issue-sync bash -lc 'set -a; . /etc/issue-autosync.env; set +a; /usr/loc
 ## Guardrails
 
 - The worker never runs `git push --force`.
-- The worker never merges a pull request.
+- The worker merges a pull request only under an enabled `automerge` policy, only worker-created PRs at or below `max_risk`, only with the opt-in label, only after the reviewed head commit passes the deterministic gates and the agent review, and only with `--match-head-commit`. It never uses `--admin`.
 - The worker never edits the configured `base_branch`.
 - Agents execute with stripped GitHub/SSH credentials and no `.git` directory write access.
 - A failing run adds `auto-sync-failed`, posts the error tail to the issue, and cleans up the temporary worktree.
