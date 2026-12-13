@@ -25,6 +25,9 @@ func (worker *Worker) ProcessRiskChecks(ctx context.Context, target config.RepoT
 	if worker.Workspace == nil || ghClient == nil {
 		return nil
 	}
+	if _, err := worker.Workspace.EnsureBaseRepo(ctx, target); err != nil {
+		return fmt.Errorf("refresh base repo: %w", err)
+	}
 	policyPath := strings.TrimSpace(target.RiskPolicy)
 	if policyPath == "" {
 		policyPath = defaultRiskPolicyPath
