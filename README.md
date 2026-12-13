@@ -31,7 +31,7 @@ When spawning any coding agent, the worker strips host GitHub/SSH credentials (`
 - **`pstack-sync` (built-in, `version-sync` mode)**: watches `pstack-update` issues containing `<!-- dsh-task {"current":"...","latest":"...","commit":"..."} -->` metadata, checks out the target commit in `upstream/cursor-plugins`, automatically installs workspace dependencies offline-first when `pnpm-lock.yaml` is present without `node_modules`, includes an upstream commit log summary in the Draft PR body, and executes the port procedure.
 - **`investigate` (built-in, read-only mode)**: analyzes bug reports, questions, or performance regressions in an isolated worktree without creating commits, pushing branches, or opening PRs. The agent writes its findings to `.dsh-report.md`, and the worker posts the formatted analysis back to the GitHub issue.
 - **`dsh-upgrade` (built-in)**: the shape a DSH release bump needs — implement, a self-healing `pnpm run vps:check` gate, the three narrow reviewers, and an `approval` node before the draft PR. Route it from a `dsh-upgrade` label; include the `dsh-task` metadata block in the issue so the risk tier comes from the version delta rather than a guess. The baseline follows the DSH rc channel only; an alpha pin is rejected.
-- **`dsh-upgrade-auto` (built-in)**: the same DSH upgrade with the approval node removed. It can run to a reviewed PR, but the target repository's own gates still apply: on `dsh-pstack` a DSH pin bump changes `pnpm-workspace.yaml`, `engines.dsh`, the CI install line, and `dsh-api-surface.json`, all behind `Gate surface`, so the PR needs a human `gate-approved` before it can merge. The rc-only instruction and the three reviewers are identical. A minor or major delta still fails the automerge risk gate.
+- **`dsh-upgrade-auto` (built-in)**: the same DSH upgrade with the approval node removed. The target repository's risk policy decides the final gate: on `dsh-pstack` the DSH pin, `engines.dsh`, and API snapshot are exempted for patch/minor, while a major delta, protected files, or unknown metadata needs `gate-approved`. The rc-only instruction and the three reviewers are identical.
 - **`dsh-bugfix` (built-in)**: reproduce the bug, add a regression test, keep the release surface closed (`package.json`, `pnpm-workspace.yaml`, `.github/workflows/`, the audit lock are forbidden), run `vps:check`, and open a draft PR that closes the issue. An `automerge` label on the issue is copied to the PR.
 - **`release-sync` (built-in)**: an unattended upstream release. It starts a `major` task **without** an approval node because the profile sets `allow_major`, which the loader accepts only with a verification gate. It implements the release on one branch, runs a three-round `vps:check` loop, sends the diff to the three narrow reviewers, and opens a draft PR. Merge, `npm publish`, and the GitHub release stay human. Its instructions follow `docs/fork/RELEASE.md` in the target repository.
 
@@ -196,6 +196,42 @@ In `serve` mode, add the **Pull requests** and **Check suites** webhook events. 
 ### In-repo overrides
 
 When `allow_in_repo_config` is `true` (the default), a target repository may include `.github/issue-autosync.jsonc` (or `.issue-autosync.jsonc`) to customize project-specific `read_files`, `setup_commands`, `verify_commands`, `instructions`, `review_instructions`, and additive `forbidden_paths`. Security-sensitive settings (agent selection, credentials, timeouts, author permissions) remain strictly server-controlled. See [configs/in-repo.example.jsonc](configs/in-repo.example.jsonc).
+
+### Risk policy checks
+
+A repository can declare `.github/risk-policy.json` to let the worker publish a `Gate surface` and a `DSH review` check for every open pull request. The worker reads the policy from the **base branch**, so a pull request cannot change the rules that judge it. The policy is project data; the engine (`internal/risk`) and the check publication are generic.
+
+```json
+{
+  "checks": { "gate": "Gate surface", "risk": "DSH review" },
+  "approval_label": "gate-approved",
+  "default": {
+    "paths": { "protected": ["scripts/**", ".github/**", "package.json"], "allowed": ["**"] }
+  },
+  "policies": {
+    "dsh-upgrade-auto": {
+      "profile": "dsh-upgrade-auto",
+      "branch_prefix": "auto/dsh-",
+      "paths": {
+        "docs": ["docs/**"],
+        "meta": ["package.json", "pnpm-workspace.yaml"],
+        "tests": ["tests/**"],
+        "allowed": ["src/**", "docs/**", "package.json", "pnpm-workspace.yaml"],
+        "protected": ["scripts/**", ".github/**", "package.json", "pnpm-workspace.yaml"],
+        "forbidden": ["pstack/**"]
+      },
+      "thresholds": { "green": { "hand_loc": 300 }, "deep": { "hand_loc": 1000 } },
+      "signals": [
+        { "name": "pins", "command": "node scripts/check-dsh-pins.mjs", "failure": "fatal" },
+        { "name": "invariants", "command": "node scripts/dsh-invariants.mjs --base {base} --head {head}", "output": "json", "failure": "fatal" }
+      ],
+      "exempt": { "profiles": ["dsh-upgrade-auto"], "risk": ["patch", "minor"], "paths": ["package.json", "pnpm-workspace.yaml"] }
+    }
+  }
+}
+```
+
+`paths` drive diff classification; `thresholds` drive green/yellow/red; `signals` are project-specific commands (`fatal`, `red`, `deep`, or `ignore`); `exempt` lets a configured profile/risk bypass only the listed protected paths. The worker records a hash of head, labels, and policy in the check summary and refreshes the check when any of them changes. It dispatches the result through the target repository's `issue-autosync-check.yml`; the worker token needs `contents:write`, while that workflow uses the Actions `GITHUB_TOKEN` with `checks:write`. The workflow is transport only: the risk decision stays in the engine.
 
 The file is read from `origin/<base_branch>`, never from the worktree. A task that could add `.github/issue-autosync.jsonc` to its own pull request would otherwise be able to set `verify_commands: ["true"]` and land with a gate that only ever passes, so a copy that exists only on the task branch is ignored and logged:
 

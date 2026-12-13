@@ -109,6 +109,7 @@ type fakeRepoGH struct {
 	commentHook    func(number int, body string)
 	updateCount    int
 	checkRuns      []gh.CheckRun
+	createdChecks  []gh.CheckRun
 	failedRunLog   string
 	callsOrder     []string
 	prBody         string
@@ -285,6 +286,16 @@ func (f *fakeRepoGH) CheckRuns(_ context.Context, _ string) ([]gh.CheckRun, erro
 		return []gh.CheckRun{{Name: "Check", Status: "completed", Conclusion: "success"}}, nil
 	}
 	return f.checkRuns, nil
+}
+
+func (f *fakeRepoGH) DispatchCheckRun(_ context.Context, sha, name, conclusion, title, summary string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	run := gh.CheckRun{Name: name, Status: "completed", Conclusion: conclusion}
+	run.Output.Summary = summary
+	f.createdChecks = append(f.createdChecks, run)
+	f.checkRuns = append(f.checkRuns, run)
+	return nil
 }
 
 func (f *fakeRepoGH) FailedRunLog(_ context.Context, _ string, _ int) string {

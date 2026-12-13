@@ -59,6 +59,7 @@ type RepoGitHub interface {
 	CreateDraftPR(ctx context.Context, base, head, title, body string) (gh.PullRequest, error)
 	EditPullRequestBody(ctx context.Context, number int, body string) error
 	CheckRuns(ctx context.Context, ref string) ([]gh.CheckRun, error)
+	DispatchCheckRun(ctx context.Context, sha, name, conclusion, title, summary string) error
 	FailedRunLog(ctx context.Context, branch string, maxLines int) string
 	ListOpenPRs(ctx context.Context) ([]gh.PullRequest, error)
 	ViewPR(ctx context.Context, number int) (gh.PullRequest, error)
@@ -251,6 +252,9 @@ func (worker *Worker) RunSweepUnlocked(ctx context.Context) error {
 			continue
 		}
 		sort.Slice(openPRs, func(i, j int) bool { return openPRs[i].Number < openPRs[j].Number })
+		if riskErr := worker.ProcessRiskChecks(ctx, target, openPRs, ghClient); riskErr != nil {
+			log.Printf("warning: risk checks for %s: %v", target.Repo, riskErr)
+		}
 		busyPRs := make(map[int]bool)
 		for _, pr := range openPRs {
 			if limitReached() {

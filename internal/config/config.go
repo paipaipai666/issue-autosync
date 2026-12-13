@@ -197,6 +197,7 @@ type RepoTarget struct {
 	Workspace         string
 	WorktreeDir       string
 	AllowInRepoConfig bool
+	RiskPolicy        string
 	Labels            Labels
 	Routes            []RouteConfig
 	Automerge         AutomergeConfig
@@ -666,6 +667,7 @@ type rawRepoTarget struct {
 	Workspace         string              `json:"workspace"`
 	WorktreeDir       string              `json:"worktree_dir"`
 	AllowInRepoConfig *bool               `json:"allow_in_repo_config"`
+	RiskPolicy        string              `json:"risk_policy"`
 	Labels            rawLabels           `json:"labels"`
 	Routes            []rawRouteConfig    `json:"routes"`
 	Automerge         *rawAutomergeConfig `json:"automerge"`
@@ -1094,6 +1096,7 @@ func buildRepoTarget(raw rawRepoTarget, profiles map[string]ProfileConfig) (Repo
 		Workspace:         strings.TrimSpace(raw.Workspace),
 		WorktreeDir:       strings.TrimSpace(raw.WorktreeDir),
 		AllowInRepoConfig: allowInRepo,
+		RiskPolicy:        fallbackString(strings.TrimSpace(raw.RiskPolicy), ".github/risk-policy.json"),
 		Labels:            labels,
 		Routes:            routes,
 		Automerge:         automerge,

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Configurable risk engine (`internal/risk`) and worker-published `Gate surface`/`DSH review` checks. A repository supplies `.github/risk-policy.json` with path classes, thresholds, protected paths, signals, and exempt rules; the worker reads it from the base branch, computes the lane, and publishes the check through the repository's `issue-autosync-check` dispatch workflow. Historical pstack changes calibrate the default thresholds, and label changes (for example `gate-approved`) refresh the check.
+
+### Changed
+
+- The DSH upgrade profiles point CI at `scripts/dsh-version.mjs` and keep `.github/workflows` closed; the agent no longer tries to edit the CI pin.
+
 ## 0.7.0
 
 ### Added

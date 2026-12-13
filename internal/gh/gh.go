@@ -311,12 +311,38 @@ type CheckRun struct {
 	Status     string `json:"status"`
 	Conclusion string `json:"conclusion"`
 	DetailsURL string `json:"details_url"`
+	Output     struct {
+		Title   string `json:"title"`
+		Summary string `json:"summary"`
+	} `json:"output"`
 }
 
 type WorkflowRun struct {
 	DatabaseID   int64  `json:"databaseId"`
 	WorkflowName string `json:"workflowName"`
 	Conclusion   string `json:"conclusion"`
+}
+
+func (client *Client) DispatchCheckRun(ctx context.Context, sha, name, conclusion, title, summary string) error {
+	payload, err := json.Marshal(map[string]any{
+		"event_type": "issue-autosync-check",
+		"client_payload": map[string]string{
+			"sha":        sha,
+			"name":       name,
+			"conclusion": conclusion,
+			"title":      title,
+			"summary":    summary,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if client.DryRun {
+		client.Logger.Printf("[dry-run] dispatch check %s on %s: %s", name, sha, conclusion)
+		return nil
+	}
+	_, err = client.textWithInput(ctx, string(payload), "api", fmt.Sprintf("repos/%s/dispatches", client.Repo), "-X", "POST", "--input", "-")
+	return err
 }
 
 func (client *Client) CheckRuns(ctx context.Context, sha string) ([]CheckRun, error) {
