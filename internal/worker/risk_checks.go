@@ -64,12 +64,16 @@ func (worker *Worker) riskCheckPR(ctx context.Context, target config.RepoTarget,
 	}
 	labels := labelNames(pr.Labels)
 	meta, _ := metadata.ParsePRMetadata(pr.Body)
+	baseRef := pr.BaseRefName
+	if !strings.HasPrefix(baseRef, "origin/") {
+		baseRef = "origin/" + baseRef
+	}
 	riskMeta := risk.Meta{
 		Profile:         meta.Profile,
 		Risk:            meta.Risk,
 		Channel:         meta.Channel,
 		PreviousChannel: meta.PreviousChannel,
-		Base:            pr.BaseRefName,
+		Base:            baseRef,
 		Head:            "HEAD",
 	}
 	files := riskFiles(pr.Files)
