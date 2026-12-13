@@ -154,8 +154,8 @@ func BuiltinProfiles() map[string]ProfileConfig {
 				"docs/fork/BREAKING-CHECKLIST.md",
 			},
 			Instructions: []string{
-				"1. Move every `@deepseek-ai/dsh…` version in pnpm-workspace.yaml together with `engines.dsh` and the CI install version; `node scripts/check-dsh-pins.mjs` must pass before anything else.",
-				"The DSH baseline follows the rc channel only. An alpha version in pnpm-workspace.yaml, engines.dsh, the CI install line, or the audit baseline is a failure, not a shortcut.",
+				"1. Move every `@deepseek-ai/dsh…` version in pnpm-workspace.yaml together with `engines.dsh`; CI derives its install version from the catalog via `scripts/dsh-version.mjs`, so do not edit `.github/workflows`. `node scripts/check-dsh-pins.mjs` must pass before anything else.",
+				"The DSH baseline follows the rc channel only. An alpha version in pnpm-workspace.yaml, engines.dsh, or the audit baseline is a failure, not a shortcut.",
 				"2. Run `pnpm install --ignore-scripts` and `pnpm run typecheck`, then fix the port. Pinning a version that hides the break is not an upgrade.",
 				"3. Refresh docs/fork/dsh-api-surface.json with `pnpm run dsh:surface` and explain every removed or reshaped export in the pull request body.",
 				"4. Run `node scripts/check-breaking.mjs --base origin/fork/main` and work through the items it names for this diff.",
@@ -165,7 +165,7 @@ func BuiltinProfiles() map[string]ProfileConfig {
 			ReviewInstructions: []string{
 				"Treat a green typecheck as evidence about the code this repository compiles, not about behaviour the user will experience; look for a changed runtime shape that still compiles.",
 				"A removed or reshaped export must appear in docs/fork/dsh-api-surface.json and in the pull request body, or the upgrade is incomplete.",
-				"Version pins, `engines.dsh`, the CI install version, and the audit baseline must name the same release.",
+				"Version pins, `engines.dsh`, and the audit baseline must name the same release.",
 				"Reject any DSH alpha version in the baseline: the port follows rc only.",
 			},
 			VerifyCommands:    []string{"pnpm run vps:check"},
@@ -187,8 +187,8 @@ func BuiltinProfiles() map[string]ProfileConfig {
 				"docs/fork/BREAKING-CHECKLIST.md",
 			},
 			Instructions: []string{
-				"1. Move every `@deepseek-ai/dsh…` version in pnpm-workspace.yaml together with `engines.dsh` and the CI install version; `node scripts/check-dsh-pins.mjs` must pass before anything else.",
-				"The DSH baseline follows the rc channel only. An alpha version in pnpm-workspace.yaml, engines.dsh, the CI install line, or the audit baseline is a failure, not a shortcut.",
+				"1. Move every `@deepseek-ai/dsh…` version in pnpm-workspace.yaml together with `engines.dsh`; CI derives its install version from the catalog via `scripts/dsh-version.mjs`, so do not edit `.github/workflows`. `node scripts/check-dsh-pins.mjs` must pass before anything else.",
+				"The DSH baseline follows the rc channel only. An alpha version in pnpm-workspace.yaml, engines.dsh, or the audit baseline is a failure, not a shortcut.",
 				"2. Run `pnpm install --ignore-scripts` and `pnpm run typecheck`, then fix the port. Pinning a version that hides the break is not an upgrade.",
 				"3. Refresh docs/fork/dsh-api-surface.json with `pnpm run dsh:surface` and explain every removed or reshaped export in the pull request body.",
 				"4. Run `node scripts/check-breaking.mjs --base origin/fork/main` and work through the items it names for this diff.",
@@ -198,7 +198,7 @@ func BuiltinProfiles() map[string]ProfileConfig {
 			ReviewInstructions: []string{
 				"Treat a green typecheck as evidence about the code this repository compiles, not about behaviour the user will experience; look for a changed runtime shape that still compiles.",
 				"A removed or reshaped export must appear in docs/fork/dsh-api-surface.json and in the pull request body, or the upgrade is incomplete.",
-				"Version pins, `engines.dsh`, the CI install version, and the audit baseline must name the same release.",
+				"Version pins, `engines.dsh`, and the audit baseline must name the same release.",
 				"Reject any DSH alpha version in the baseline: the port follows rc only.",
 			},
 			VerifyCommands:    []string{"pnpm run vps:check"},
@@ -254,7 +254,7 @@ func BuiltinProfiles() map[string]ProfileConfig {
 				"1. Follow docs/fork/RELEASE.md. The DSH baseline follows the rc channel only: an alpha version in engines.dsh, the catalog, the CI install line, or the audit baseline is a failure, not a shortcut.",
 				"2. Read the upstream release notes and the tag's diff against docs/fork/upstream-base.json. The pull request body names the upstream tag and commit.",
 				"3. Adopt the release's layout and toolchain, regenerate the port, then re-attach the fork-only layers: the runtime/ scripts, the fork tools in src/, and the scripts/ gates.",
-				"4. Keep engines.dsh, the catalog, the CI install version, and the audit baseline on one rc version; node scripts/check-dsh-pins.mjs must pass.",
+				"4. Keep engines.dsh, the catalog, and the audit baseline on one rc version; CI derives its install version from the catalog via scripts/dsh-version.mjs; node scripts/check-dsh-pins.mjs must pass.",
 				"5. Set the release field in docs/fork/upstream-base.json to the target tag; that file records the upstream release only, while pstack and dsh versions live in package.json and pnpm-workspace.yaml.",
 				"6. Re-run the release gate for the target tag: if it reports hold, write .dsh-decision.json naming the missing rc release instead of producing a partial branch.",
 				"7. Run pnpm run vps:check (not vp check) and node scripts/check-breaking.mjs --base origin/fork/main, and confirm every item it names.",

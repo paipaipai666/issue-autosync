@@ -64,8 +64,18 @@ func TestDshUpgradeAutoHasNoApprovalAndKeepsTheGate(t *testing.T) {
 	if !workflow.HasEvidenceRun(profile.Nodes) {
 		t.Fatal("dsh-upgrade-auto must record an evidence run")
 	}
-	if instructions := strings.Join(profile.Instructions, "\n"); !strings.Contains(instructions, "rc channel only") {
+	instructions := strings.Join(profile.Instructions, "\n")
+	if !strings.Contains(instructions, "rc channel only") {
 		t.Fatalf("dsh-upgrade-auto does not state the rc-only baseline: %s", instructions)
+	}
+	if !strings.Contains(instructions, "scripts/dsh-version.mjs") {
+		t.Fatalf("dsh-upgrade-auto does not point CI at the catalog: %s", instructions)
+	}
+	if strings.Contains(instructions, "CI install version") {
+		t.Fatalf("dsh-upgrade-auto still tells the agent to edit CI: %s", instructions)
+	}
+	if reviews := strings.Join(profile.ReviewInstructions, "\n"); strings.Contains(reviews, "CI install version") {
+		t.Fatalf("dsh-upgrade-auto reviewers still expect a CI pin: %s", reviews)
 	}
 }
 

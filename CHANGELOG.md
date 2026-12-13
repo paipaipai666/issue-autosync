@@ -15,6 +15,10 @@
 
 ## Unreleased
 
+### Changed
+
+- The `dsh-upgrade` and `dsh-upgrade-auto` instructions point CI at `scripts/dsh-version.mjs` and keep `.github/workflows` closed; the agent no longer tries to edit the CI pin.
+
 ### Added
 
 - Read-only web panel on `serve` at `/panel`: overview (queue, workers, today's tokens, a 14-day token chart, status split), run history, run detail with step timeline and log tails, and a workflow graph per repo route. It is disabled by default and requires `AUTOSYNC_PANEL_USER`, `AUTOSYNC_PANEL_PASSWORD_HASH` (generate with `issue-autosync panel-passwd`), and `AUTOSYNC_PANEL_SECRET`; login is PBKDF2-verified, rate-limited per address, and the session cookie is HMAC-signed.
