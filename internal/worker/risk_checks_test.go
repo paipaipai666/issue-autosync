@@ -190,3 +190,21 @@ func TestProcessRiskChecksReevaluatesAfterApproval(t *testing.T) {
 		}
 	}
 }
+
+func TestProcessRiskChecksFailsAProfileOnTheWrongBranch(t *testing.T) {
+	ws := newFakeWorkspace(t.TempDir())
+	ws.baseFiles[".github/risk-policy.json"] = []byte(testRiskPolicy)
+	fake := newFakeRepoGH()
+	pr := riskPR([]gh.PRFile{{Path: "package.json", Additions: 1}})
+	pr.HeadRefName = "feature/wrong-branch"
+	fake.openPRs = []gh.PullRequest{pr}
+	worker := &Worker{Workspace: ws}
+	if err := worker.ProcessRiskChecks(context.Background(), config.RepoTarget{Repo: "acme/repo", BaseBranch: "fork/main"}, fake.openPRs, fake); err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range fake.createdChecks {
+		if check.Name == "DSH review" && check.Conclusion != "failure" {
+			t.Fatalf("wrong-branch check = %+v, want failure", check)
+		}
+	}
+}

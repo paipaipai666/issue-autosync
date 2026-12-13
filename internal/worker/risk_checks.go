@@ -88,6 +88,10 @@ func (worker *Worker) riskCheckPR(ctx context.Context, target config.RepoTarget,
 	if !found {
 		verdict := risk.Verdict{Check: "risk", Lane: "green", Depth: "light", Pass: true}
 		verdict.Reasons = append(verdict.Reasons, "not a configured automated update")
+		if policy, ok := policySet.Policies[meta.Profile]; ok && meta.Profile != "" && !policy.Applies(pr.HeadRefName) {
+			verdict = risk.Verdict{Check: "risk", Lane: "red", Depth: "deep", Pass: false}
+			verdict.Fatal = append(verdict.Fatal, "branch "+pr.HeadRefName+" does not match profile "+meta.Profile)
+		}
 		return publishCheck(ctx, ghClient, pr, policySet.Checks.Risk, inputs, verdict)
 	}
 	wtDir, err := worker.Workspace.PreparePRWorktree(ctx, target, pr.Number, pr.HeadRefName)
