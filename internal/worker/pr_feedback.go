@@ -288,6 +288,7 @@ func (worker *Worker) ProcessTargetPRFeedback(ctx context.Context, target config
 		Instructions:       profile.Instructions,
 		ReviewInstructions: profile.ReviewInstructions,
 		VerifyCommands:     profile.VerifyCommands,
+		ForbiddenPaths:     profile.ForbiddenPaths,
 		DecisionFile:       decisionFile,
 		Agent:              runner.Name(),
 	}

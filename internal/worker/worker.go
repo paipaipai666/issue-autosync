@@ -635,6 +635,12 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 	if err := worker.runShellCommands(ctx, wtDir, "setup", profile.SetupCommands, agentEnv, implTimeout, logger); err != nil {
 		return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "执行初始化命令失败。", err, logger)
 	}
+	if len(profile.VerifyCommands) > 0 {
+		logger.Printf("running baseline verification commands before the automated workflow")
+		if _, baselineErr := worker.runVerifyGate(ctx, wtDir, profile.VerifyCommands, agentEnv, reviewTimeout, logger); baselineErr != nil {
+			return worker.failTarget(ctx, target, ghClient, issue, "", profileName, progress, "基线验证未通过：干净的工作树无法通过 verify_commands。", baselineErr, logger)
+		}
+	}
 
 	var notes []prompt.MaintainerNote
 	if profile.Mode != config.ProfileModeVersionSync {
@@ -662,6 +668,7 @@ func (worker *Worker) ProcessTargetIssue(ctx context.Context, target config.Repo
 		Instructions:       profile.Instructions,
 		ReviewInstructions: profile.ReviewInstructions,
 		VerifyCommands:     profile.VerifyCommands,
+		ForbiddenPaths:     profile.ForbiddenPaths,
 		DecisionFile:       decisionFile,
 		ReportFile:         ".dsh-report.md",
 		Answers:            answer,
@@ -1594,6 +1601,7 @@ func (worker *Worker) printIssueDryRun(target config.RepoTarget, profileName str
 		Instructions:       profile.Instructions,
 		ReviewInstructions: profile.ReviewInstructions,
 		VerifyCommands:     profile.VerifyCommands,
+		ForbiddenPaths:     profile.ForbiddenPaths,
 		DecisionFile:       worker.decisionFileName(),
 	}
 	var branch string

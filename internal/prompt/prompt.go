@@ -57,6 +57,7 @@ type TaskPromptOptions struct {
 	Instructions       []string
 	ReviewInstructions []string
 	VerifyCommands     []string
+	ForbiddenPaths     []string
 	DecisionFile       string
 	ReportFile         string
 	PRNumber           int
@@ -593,6 +594,12 @@ func BuildVerifyFix(opts TaskPromptOptions) string {
 		"Inspect the failure, fix the root cause directly in the working tree, and re-run the failing check locally to confirm it passes.",
 		"Keep the valid issue changes intact. Do not expand the task goal.",
 	)
+	if len(opts.ForbiddenPaths) > 0 {
+		lines = append(lines, "",
+			"These paths are forbidden (forbidden_paths) and the worker rejects any change to them: "+strings.Join(opts.ForbiddenPaths, ", ")+".",
+			"If the verification failure is already present on the clean baseline, do not try to fix it by editing a forbidden path; report the baseline failure and stop.",
+		)
+	}
 	lines = append(lines, workingRulesWithDecision(opts.DecisionFile, isVersionSync(opts.Mode))...)
 	return strings.Join(lines, "\n")
 }

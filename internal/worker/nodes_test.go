@@ -80,8 +80,8 @@ func TestWorkflowNodesDriveTheRun(t *testing.T) {
 	if !strings.Contains(ag.calls[0].Prompt, "请按我定的流程实现这个任务。") {
 		t.Fatalf("agent prompt = %q, want the node prompt", ag.calls[0].Prompt)
 	}
-	if len(verifyCalls) != 1 || verifyCalls[0] != "go test ./..." {
-		t.Fatalf("verify calls = %v, want the command declared on the run node", verifyCalls)
+	if len(verifyCalls) != 2 || verifyCalls[0] != "echo ok" || verifyCalls[1] != "go test ./..." {
+		t.Fatalf("verify calls = %v, want the baseline and the command declared on the run node", verifyCalls)
 	}
 	if !ws.committed[71] {
 		t.Fatal("the workflow should commit its result")

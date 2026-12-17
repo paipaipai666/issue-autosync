@@ -67,15 +67,15 @@ func runGatedTask(t *testing.T, issueNumber int, worktreeConfig string, baseConf
 func TestInRepoConfigOnlyOnTheWorktreeIsIgnored(t *testing.T) {
 	verifyCalls := runGatedTask(t, 81, `{"verify_commands":["echo fake"]}`, "")
 
-	if len(verifyCalls) != 1 || verifyCalls[0] != "echo server" {
-		t.Fatalf("verify calls = %v, want the server gate only; a config that exists only in the worktree must not weaken it", verifyCalls)
+	if len(verifyCalls) != 2 || verifyCalls[0] != "echo server" || verifyCalls[1] != "echo server" {
+		t.Fatalf("verify calls = %v, want the baseline and server gate; a config that exists only in the worktree must not weaken it", verifyCalls)
 	}
 }
 
 func TestInRepoConfigFromTheBaseBranchIsHonoured(t *testing.T) {
 	verifyCalls := runGatedTask(t, 82, "", `{"verify_commands":["echo base"]}`)
 
-	if len(verifyCalls) != 1 || verifyCalls[0] != "echo base" {
-		t.Fatalf("verify calls = %v, want the base-branch override", verifyCalls)
+	if len(verifyCalls) != 2 || verifyCalls[0] != "echo base" || verifyCalls[1] != "echo base" {
+		t.Fatalf("verify calls = %v, want the baseline and the base-branch override", verifyCalls)
 	}
 }
