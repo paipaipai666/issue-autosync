@@ -927,8 +927,8 @@ func TestGeneralIssueEndToEnd(t *testing.T) {
 	if !strings.Contains(ag.calls[0].Prompt, "Check cmd/main.go as well.") {
 		t.Fatalf("initial prompt missing maintainer note:\n%s", ag.calls[0].Prompt)
 	}
-	if len(verifyCalls) != 1 || verifyCalls[0] != "go test ./..." {
-		t.Fatalf("verifyCalls = %#v, want [go test ./...]", verifyCalls)
+	if len(verifyCalls) != 2 || verifyCalls[0] != "go test ./..." || verifyCalls[1] != "go test ./..." {
+		t.Fatalf("verifyCalls = %#v, want baseline then gate for go test ./...", verifyCalls)
 	}
 	if !ws.cleaned[42] || ws.pushed[42] != "auto/issue-42" {
 		t.Fatalf("worktree cleanup/push mismatch: cleaned=%v pushed=%v", ws.cleaned, ws.pushed)
@@ -1052,7 +1052,7 @@ func TestVerifyGateSelfHealAndFailure(t *testing.T) {
 			Agent:     ag,
 			VerifyRunner: func(_ context.Context, _ string, _ execx.Options) (execx.Result, error) {
 				attempts++
-				if attempts == 1 {
+				if attempts == 2 {
 					return execx.Result{ExitCode: 1}, errors.New("FAIL TestConfig")
 				}
 				return execx.Result{}, nil
@@ -1062,8 +1062,8 @@ func TestVerifyGateSelfHealAndFailure(t *testing.T) {
 		if err := w.Run(context.Background()); err != nil {
 			t.Fatalf("Run() error = %v", err)
 		}
-		if attempts != 2 || !gh.HasLabel(fakeGH.issues[10], "auto-sync-done") {
-			t.Fatalf("expected 2 verify attempts and done label, attempts=%d labels=%+v", attempts, fakeGH.issues[10].Labels)
+		if attempts != 3 || !gh.HasLabel(fakeGH.issues[10], "auto-sync-done") {
+			t.Fatalf("expected 3 verify attempts and done label, attempts=%d labels=%+v", attempts, fakeGH.issues[10].Labels)
 		}
 		if len(ag.calls) != 7 { // impl, verify-fix, three narrow reviews, apply-review, task-log
 			t.Fatalf("expected 7 agent calls including verify-fix, got %d", len(ag.calls))
@@ -1107,6 +1107,47 @@ func TestVerifyGateSelfHealAndFailure(t *testing.T) {
 			t.Fatalf("expected cleanup and no PR on verify failure")
 		}
 	})
+}
+
+func TestBaselineVerifyFailureStopsBeforeTheAgent(t *testing.T) {
+	cfg, _ := testTargetConfig(t)
+	p := cfg.Profiles["general"]
+	p.VerifyCommands = []string{"pnpm run vps:check"}
+	cfg.Profiles["general"] = p
+
+	fakeGH := newFakeRepoGH()
+	fakeGH.addIssue(gh.Issue{Number: 12, Title: "Baseline is broken", Labels: []gh.Label{{Name: "agent-task"}}})
+	ws := newFakeWorkspace(t.TempDir())
+	clearInRepoConfig(ws)
+	ag := &fakeAgent{}
+
+	var verifyCalls []string
+	w := &Worker{
+		Config:    cfg,
+		GH:        fakeGH,
+		Workspace: ws,
+		Agent:     ag,
+		VerifyRunner: func(_ context.Context, script string, _ execx.Options) (execx.Result, error) {
+			verifyCalls = append(verifyCalls, script)
+			return execx.Result{ExitCode: 1}, errors.New("exit status 1")
+		},
+	}
+
+	if err := w.Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if len(ag.calls) != 0 {
+		t.Fatalf("agent calls = %d, want none after a baseline verify failure", len(ag.calls))
+	}
+	if len(verifyCalls) != 1 || verifyCalls[0] != "pnpm run vps:check" {
+		t.Fatalf("verify calls = %v, want the baseline verify command only", verifyCalls)
+	}
+	if !gh.HasLabel(fakeGH.issues[12], "auto-sync-failed") || gh.HasLabel(fakeGH.issues[12], "auto-sync-running") {
+		t.Fatalf("labels = %+v, want auto-sync-failed only", fakeGH.issues[12].Labels)
+	}
+	if ws.committed[12] || len(fakeGH.prs) != 0 {
+		t.Fatalf("baseline failure must not commit or open a PR (committed=%v prs=%d)", ws.committed[12], len(fakeGH.prs))
+	}
 }
 
 func TestCanceledContextStillMarksFailed(t *testing.T) {

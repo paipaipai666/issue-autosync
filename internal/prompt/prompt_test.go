@@ -114,13 +114,17 @@ func TestGeneralPrompts(t *testing.T) {
 	}
 
 	fix := BuildVerifyFix(TaskPromptOptions{
-		Mode:          "general",
-		IssueNumber:   42,
-		IssueTitle:    "Fix nil pointer",
-		VerifyFailure: "FAIL TestLoadEmpty",
+		Mode:           "general",
+		IssueNumber:    42,
+		IssueTitle:     "Fix nil pointer",
+		VerifyFailure:  "FAIL TestLoadEmpty",
+		ForbiddenPaths: []string{".github/workflows/"},
 	})
 	if !strings.Contains(fix, "FAIL TestLoadEmpty") || !strings.Contains(fix, "deterministic verification gate") {
 		t.Fatalf("BuildVerifyFix missing content:\n%s", fix)
+	}
+	if !strings.Contains(fix, "forbidden_paths") || !strings.Contains(fix, ".github/workflows/") {
+		t.Fatalf("BuildVerifyFix missing forbidden path guidance:\n%s", fix)
 	}
 
 	tlog := BuildTaskLog(TaskPromptOptions{
